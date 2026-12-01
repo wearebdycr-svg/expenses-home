@@ -26,9 +26,21 @@ function buildSanitizedPayload(targetTable, record) {
 
   const category =
     typeof record.category === 'string' && record.category.trim() ? record.category.trim() : 'General';
-  return {
-    payload: { date, person, category, description, amount },
-  };
+  const payload = { date, person, category, description, amount };
+
+  if (record.currency === 'USD') {
+    const amountUsd = Number(record.amount_usd);
+    const exchangeRate = Number(record.exchange_rate);
+    if (Number.isFinite(amountUsd) && amountUsd > 0) {
+      payload.currency = 'USD';
+      payload.amount_usd = amountUsd;
+      if (Number.isFinite(exchangeRate) && exchangeRate > 0) {
+        payload.exchange_rate = exchangeRate;
+      }
+    }
+  }
+
+  return { payload };
 }
 
 export default async function handler(req, res, deps = {}) {

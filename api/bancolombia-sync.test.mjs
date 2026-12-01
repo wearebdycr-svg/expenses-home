@@ -208,4 +208,71 @@ describe('api/bancolombia-sync.js unit tests', () => {
       amount: 32000,
     });
   });
+
+  it('preserves currency, amount_usd and exchange_rate for USD tc_expenses', async () => {
+    let insertedPayload = null;
+    const mockSupabase = {
+      from() {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    limit: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+          insert: (rows) => {
+            insertedPayload = rows[0];
+            return {
+              select: () => ({
+                single: async () => ({
+                  data: { id: 'new-usd-1', ...rows[0] },
+                  error: null,
+                }),
+              }),
+            };
+          },
+        };
+      },
+    };
+
+    const res = createMockRes();
+    await bancolombiaSyncHandler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer sync-secret-123' },
+        body: {
+          targetTable: 'tc_expenses',
+          record: {
+            date: '2026-12-01',
+            person: 'Compartido',
+            category: 'Compras',
+            description: 'Amazon',
+            amount: 63100,
+            currency: 'USD',
+            amount_usd: 15.5,
+            exchange_rate: 4070.97,
+          },
+        },
+      },
+      res,
+      { createSupabaseClient: () => mockSupabase },
+    );
+
+    assert.equal(res.statusCode, 201);
+    assert.deepEqual(insertedPayload, {
+      date: '2026-12-01',
+      person: 'Compartido',
+      category: 'Compras',
+      description: 'Amazon',
+      amount: 63100,
+      currency: 'USD',
+      amount_usd: 15.5,
+      exchange_rate: 4070.97,
+    });
+  });
 });

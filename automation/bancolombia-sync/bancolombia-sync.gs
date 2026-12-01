@@ -255,14 +255,30 @@ function parseBancolombiaEmail(body, subject, emailDate) {
     if (pat.test(text)) return null;
   }
 
-  // 2. Extraer Monto ($ o COP, ej: COP34.320,00, $34.320,00, COP 50.000, etc.)
-  const amountMatch = text.match(/(?:\$|COP)\s*([\d\.,]+)/i) ||
-                      text.match(/(?:por|valor:?|compraste|pagaste|transferiste)\s*(?:\$|COP)?\s*([\d\.,]+)/i);
+  // 2. Extraer Monto y Moneda (USD / US$ / COP / $, ej: USD 15,00, COP34.320,00, $34.320,00)
+  const usdMatch = text.match(/(?:USD|US\$|U\$D)\s*([\d\.,]+)/i);
+  const copMatch = text.match(/(?:\$|COP)\s*([\d\.,]+)/i) ||
+                   text.match(/(?:por|valor:?|compraste|pagaste|transferiste)\s*(?:\$|COP)?\s*([\d\.,]+)/i);
+
+  const isUsd = Boolean(usdMatch);
+  const amountMatch = usdMatch || copMatch;
   if (!amountMatch) return null;
 
   const rawAmount = amountMatch[1];
-  const amount = parseAmount(rawAmount);
-  if (!amount || amount <= 0) return null;
+  const parsedValue = parseAmount(rawAmount, isUsd);
+  if (!parsedValue || parsedValue <= 0) return null;
+
+  let amount = parsedValue;
+  let amountUsd;
+  let exchangeRate;
+  const currency = isUsd ? 'USD' : 'COP';
+
+  if (isUsd) {
+    amountUsd = parsedValue;
+    exchangeRate = fetchUsdToCopRate();
+    amount = Math.round(amountUsd * exchangeRate);
+    if (!amount || amount <= 0) return null;
+  }
 
   // 3. Extraer Fecha (YYYY-MM-DD)
   let recordDate = Utilities.formatDate(emailDate, 'America/Bogota', 'yyyy-MM-dd');
@@ -318,7 +334,7 @@ function parseBancolombiaEmail(body, subject, emailDate) {
   let description = 'Compra Bancolombia';
 
   // Caso A: Pagaste a / Transferiste a (ej: "Pagaste $9,111.92 a NU Compania de Financiamiento desde tu producto...")
-  const pagasteMatch = text.match(/(?:pagaste|transferiste)\s+(?:\$\s*[\d\.,]+\s+)?a\s+([A-Za-z0-9\s\.\*\-]+?)(?:\s+desde|\s+el|\.|$)/i);
+  const pagasteMatch = text.match(/(?:pagaste|transferiste)\s+(?:(?:USD|US\$|U\$D|COP|\$)\s*[\d\.,]+\s+)?a\s+([A-Za-z0-9\s\.\*\-]+?)(?:\s+desde|\s+el|\.|$)/i);
   // Caso B: Pago por PSE (ej: "pago por PSE a ENEL CODENSA por $...")
   const pseMatch = text.match(/PSE\s+(?:a|en)\s+([A-Za-z0-9\s\.\*\-]+?)(?:\s+por|\s+desde|\s+el)/i);
   // Caso C: Compra en Comercio (ej: "en EXITO CALLE 80 con...", "en D1 con t.deb...")
@@ -359,6 +375,9 @@ function parseBancolombiaEmail(body, subject, emailDate) {
     type: 'expense',
     targetTable,
     amount,
+    currency,
+    amountUsd,
+    exchangeRate,
     date: recordDate,
     person,
     category,
@@ -399,11 +418,13 @@ function cleanMerchantName(name) {
  * "18.500"     -> 18500
  * "60,000"     -> 60000
  */
-function parseAmount(rawStr) {
+function parseAmount(rawStr, keepDecimals = false) {
   if (!rawStr) return 0;
   // Conservar solo dígitos, puntos y comas
   const str = rawStr.replace(/[^\d,\.]/g, '').trim();
   if (!str) return 0;
+
+  const finalize = (val) => (keepDecimals ? Math.round(val * 100) / 100 : Math.round(val));
 
   const lastDot = str.lastIndexOf('.');
   const lastComma = str.lastIndexOf(',');
@@ -415,13 +436,13 @@ function parseAmount(rawStr) {
       const integerPart = str.substring(0, lastDot).replace(/[^\d]/g, '');
       const decimalPart = str.substring(lastDot + 1).replace(/[^\d]/g, '');
       const decVal = decimalPart ? Number(decimalPart) / Math.pow(10, decimalPart.length) : 0;
-      return Math.round(Number(integerPart) + decVal);
+      return finalize(Number(integerPart) + decVal);
     } else {
       // La coma está al final -> la coma es decimal (ej: 100.000,00)
       const integerPart = str.substring(0, lastComma).replace(/[^\d]/g, '');
       const decimalPart = str.substring(lastComma + 1).replace(/[^\d]/g, '');
       const decVal = decimalPart ? Number(decimalPart) / Math.pow(10, decimalPart.length) : 0;
-      return Math.round(Number(integerPart) + decVal);
+      return finalize(Number(integerPart) + decVal);
     }
   }
 
@@ -439,19 +460,80 @@ function parseAmount(rawStr) {
   }
 
   // Hay exactamente un separador: parts[0] y parts[1]
-  // Si la parte derecha tiene exactamente 3 dígitos (ej: 100,000 o 60.000 o 18.500) -> en pesos colombianos son miles
+  // Si la parte derecha tiene exactamente 3 dígitos (ej: 100,000 o 60.000 o 18.500) -> son miles
   if (parts[1].length === 3) {
     return Number(parts[0] + parts[1]);
   }
 
-  // Si tiene 1 o 2 dígitos después del separador (ej: 100000.00 o 60000,00) -> son decimales (centavos)
+  // Si tiene 1 o 2 dígitos después del separador (ej: 100000.00 o 15,50) -> son decimales (centavos)
   if (parts[1].length <= 2) {
     const intVal = Number(parts[0]);
     const decVal = Number(parts[1]) / Math.pow(10, parts[1].length);
-    return Math.round(intVal + decVal);
+    return finalize(intVal + decVal);
   }
 
   return Number(str.replace(/[^\d]/g, ''));
+}
+
+/**
+ * Obtiene la TRM oficial del día (USD -> COP) con caché diaria en Script Properties.
+ * Prioriza Superfinanciera Colombia (datos.gov.co), luego open.er-api.com y finalmente respaldo 4000.
+ */
+function fetchUsdToCopRate() {
+  const FALLBACK_TRM = 4000;
+  const today = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd');
+  const props = typeof PropertiesService !== 'undefined' ? PropertiesService.getScriptProperties() : null;
+
+  if (props) {
+    try {
+      const cachedRaw = props.getProperty('CACHED_TRM_USD_COP');
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached && cached.date === today && cached.rate > 1000) {
+          return cached.rate;
+        }
+      }
+    } catch (e) {
+      // Ignorar caché corrupta
+    }
+  }
+
+  const saveRate = (rate) => {
+    if (props && rate > 1000) {
+      props.setProperty('CACHED_TRM_USD_COP', JSON.stringify({ date: today, rate }));
+    }
+    return rate;
+  };
+
+  try {
+    const officialUrl = 'https://www.datos.gov.co/resource/32sa-8pi3.json?$limit=1&$order=vigenciahasta%20DESC';
+    const resp = UrlFetchApp.fetch(officialUrl, { muteHttpExceptions: true });
+    if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
+      const data = JSON.parse(resp.getContentText());
+      if (Array.isArray(data) && data.length > 0 && data[0].valor) {
+        const rate = Math.round(parseFloat(data[0].valor) * 100) / 100;
+        if (rate > 1000) return saveRate(rate);
+      }
+    }
+  } catch (e) {
+    Logger.log(`⚠️ Error consultando TRM Superfinanciera: ${e.message}`);
+  }
+
+  try {
+    const fallbackResp = UrlFetchApp.fetch('https://open.er-api.com/v6/latest/USD', { muteHttpExceptions: true });
+    if (fallbackResp.getResponseCode() >= 200 && fallbackResp.getResponseCode() < 300) {
+      const data = JSON.parse(fallbackResp.getContentText());
+      const cop = data && data.rates && data.rates.COP;
+      if (cop && Number(cop) > 1000) {
+        return saveRate(Math.round(Number(cop) * 100) / 100);
+      }
+    }
+  } catch (e) {
+    Logger.log(`⚠️ Error consultando TRM open.er-api: ${e.message}`);
+  }
+
+  Logger.log(`⚠️ No se pudo obtener TRM en línea; usando respaldo ${FALLBACK_TRM} COP/USD.`);
+  return FALLBACK_TRM;
 }
 
 /**
@@ -502,6 +584,13 @@ function saveRecordToSupabase(record) {
       description: record.description,
       amount: record.amount,
     };
+    if (record.currency === 'USD' && record.amountUsd > 0) {
+      payloadRecord.currency = 'USD';
+      payloadRecord.amount_usd = record.amountUsd;
+      if (record.exchangeRate > 0) {
+        payloadRecord.exchange_rate = record.exchangeRate;
+      }
+    }
   }
 
   const syncUrl = `${CONFIG.APP_BASE_URL.replace(/\/$/, '')}/api/bancolombia-sync`;
