@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PushNotificationService } from '../../../core/services/push-notification.service';
@@ -80,9 +80,12 @@ export class DebtsService {
   private readonly tcService = inject(TcService);
   private readonly toastService = inject(ToastService);
   private readonly pushNotificationService = inject(PushNotificationService);
+  private readonly destroyRef = inject(DestroyRef);
+  private realtimeChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
   private lastLocalMutationTime = 0;
 
   readonly debts = signal<Debt[]>([]);
+  readonly error = signal<string | null>(null);
 
   /**
    * Deudas con saldo pendiente y estado calculados en tiempo real:
@@ -357,52 +360,53 @@ export class DebtsService {
       // Solo sobreescribir si la base de datos realmente tiene registros guardados.
       // NUNCA sobreescribir con un arreglo vacío si la base de datos viene vacía.
       if (data && data.length > 0) {
-        const mapped: Debt[] = data.map((item: any, idx: number) => ({
-          id: String(item.id),
-          name: String(item.name),
-          person: item.person,
-          startDate: String(item.start_date || item.startDate),
-          originalAmount: Number(item.original_amount || item.originalAmount),
-          currentBalance: Number(item.current_balance || item.currentBalance),
-          monthlyPayment: Number(item.monthly_payment || item.monthlyPayment),
+        const mapped: Debt[] = data.map((item: Record<string, unknown>, idx: number) => ({
+          id: String(item['id']),
+          name: String(item['name']),
+          person: item['person'] as Debt['person'],
+          startDate: String(item['start_date'] || item['startDate']),
+          originalAmount: Number(item['original_amount'] || item['originalAmount']),
+          currentBalance: Number(item['current_balance'] || item['currentBalance']),
+          monthlyPayment: Number(item['monthly_payment'] || item['monthlyPayment']),
           annualInterestRate: Number(
-            item.annual_interest_rate || item.annualInterestRate,
+            item['annual_interest_rate'] || item['annualInterestRate'],
           ),
-          totalMonths: item.total_months
-            ? Number(item.total_months)
-            : item.totalMonths
-              ? Number(item.totalMonths)
+          totalMonths: item['total_months']
+            ? Number(item['total_months'])
+            : item['totalMonths']
+              ? Number(item['totalMonths'])
               : undefined,
-          color: item.color || DEBT_PALETTE[idx % DEBT_PALETTE.length],
-          status: item.status || 'activa',
-          createdAt: item.created_at ? String(item.created_at) : undefined,
+          color: (item['color'] as string | undefined) || DEBT_PALETTE[idx % DEBT_PALETTE.length],
+          status: (item['status'] as DebtStatus | undefined) || 'activa',
+          createdAt: item['created_at'] ? String(item['created_at']) : undefined,
         }));
 
         this.debts.set(mapped);
         this.persistLocal(mapped);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error conectando a Supabase para deudas:', err);
     }
   }
 
   async addDebt(draft: DebtDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const current = this.debts();
-    const color = DEBT_PALETTE[current.length % DEBT_PALETTE.length];
+    const previous = this.debts();
+    const color = DEBT_PALETTE[previous.length % DEBT_PALETTE.length];
+    const tempId = generateDebtId();
     const newDebt: Debt = {
       ...draft,
-      id: generateDebtId(),
+      id: tempId,
       color,
       status: draft.status || 'activa',
     };
 
-    const updated = [...current, newDebt];
+    const updated = [...previous, newDebt];
     this.debts.set(updated);
-    this.persistLocal(updated);
+    this.saveDebtsToStorage(updated);
 
     try {
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         name: newDebt.name,
         person: newDebt.person,
         start_date: newDebt.startDate,
@@ -439,31 +443,41 @@ export class DebtsService {
 
       if (error) {
         console.error('Error insertando deuda en Supabase:', error.message);
+        this.debts.set(previous);
+        this.saveDebtsToStorage(previous);
+        this.error.set(error.message);
         this.toastService.error(`Error guardando en la base de datos: ${error.message}`);
         return;
       } else if (data && data.id) {
-        newDebt.id = String(data.id);
-        this.persistLocal(this.debts());
+        this.debts.update((list) =>
+          list.map((d) => (d.id === tempId ? { ...d, id: String(data.id) } : d)),
+        );
+        this.saveDebtsToStorage(this.debts());
       }
       this.toastService.success('Deuda guardada exitosamente en la base de datos');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red insertando deuda en Supabase:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.debts.set(previous);
+      this.saveDebtsToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error guardando en la base de datos: ${errorMessage}`);
     }
   }
 
   async updateDebt(id: string, draft: DebtDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const current = this.debts();
-    const oldDebt = current.find((d) => d.id === id);
+    const previous = this.debts();
+    const oldDebt = previous.find((d) => d.id === id);
     const oldName = oldDebt?.name;
     const newName = draft.name;
 
-    const updated = current.map((d) => (d.id === id ? { ...d, ...draft } : d));
+    const updated = previous.map((d) => (d.id === id ? { ...d, ...draft } : d));
     this.debts.set(updated);
-    this.persistLocal(updated);
+    this.saveDebtsToStorage(updated);
 
     try {
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         name: draft.name,
         person: draft.person,
         start_date: draft.startDate,
@@ -493,6 +507,9 @@ export class DebtsService {
 
       if (error) {
         console.error('Error actualizando deuda en Supabase:', error.message);
+        this.debts.set(previous);
+        this.saveDebtsToStorage(previous);
+        this.error.set(error.message);
         this.toastService.error(`Error actualizando en la base de datos: ${error.message}`);
         return;
       }
@@ -502,11 +519,13 @@ export class DebtsService {
         await this.expensesService.renameCategory(oldName, newName);
       }
       this.toastService.success('Deuda actualizada correctamente');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red actualizando deuda en Supabase:', err);
-      if (oldName && oldName !== newName) {
-        await this.expensesService.renameCategory(oldName, newName);
-      }
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.debts.set(previous);
+      this.saveDebtsToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error actualizando en la base de datos: ${errorMessage}`);
     }
   }
 
@@ -529,11 +548,11 @@ export class DebtsService {
 
   async deleteDebt(id: string): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const current = this.debts();
-    const existing = current.find((d) => d.id === id);
-    const updated = current.filter((d) => d.id !== id);
+    const previous = this.debts();
+    const existing = previous.find((d) => d.id === id);
+    const updated = previous.filter((d) => d.id !== id);
     this.debts.set(updated);
-    this.persistLocal(updated);
+    this.saveDebtsToStorage(updated);
 
     if (existing) {
       const backupDraft: DebtDraft = {
@@ -559,9 +578,18 @@ export class DebtsService {
       const { error } = await this.supabase.client.from('debts').delete().eq('id', id);
       if (error) {
         console.error('Error eliminando deuda en Supabase:', error.message);
+        this.debts.set(previous);
+        this.saveDebtsToStorage(previous);
+        this.error.set(error.message);
+        this.toastService.error(`Error eliminando en la base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red eliminando deuda en Supabase:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.debts.set(previous);
+      this.saveDebtsToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error eliminando en la base de datos: ${errorMessage}`);
     }
   }
 
@@ -571,32 +599,49 @@ export class DebtsService {
    * vinculando la categoría exacta de la deuda para descontar el saldo pendiente en tiempo real.
    */
   async applyPrepayment(draft: PrepaymentDraft): Promise<void> {
+    const previous = this.debts();
     const debt = this.debtsWithLiveBalance().find((d) => d.id === draft.debtId);
     if (!debt || draft.amount <= 0) return;
 
-    if (draft.paymentMethod === 'tc') {
-      const cardId = draft.cardId || 'tc-compartida';
-      await this.tcService.addTcExpense({
+    try {
+      if (draft.paymentMethod === 'tc') {
+        const cardId = draft.cardId || 'tc-compartida';
+        await this.tcService.addTcExpense({
+          date: draft.date,
+          person: debt.person,
+          category: debt.name,
+          description: `[Deuda: ${debt.name}] Abono a capital`,
+          amount: draft.amount,
+          cardId,
+        });
+        this.toastService.success('Abono a capital aplicado con cargo a TC');
+        return;
+      }
+
+      // Registrar egreso automático en Gastos Diarios con la categoría exacta de la deuda
+      await this.expensesService.addExpense({
         date: draft.date,
         person: debt.person,
         category: debt.name,
-        description: `[Deuda: ${debt.name}] Abono a capital`,
+        description: `Abono a capital: ${debt.name}`,
         amount: draft.amount,
-        cardId,
       });
-      this.toastService.success('Abono a capital aplicado con cargo a TC');
-      return;
+      this.toastService.success('Abono a capital aplicado exitosamente');
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.debts.set(previous);
+      this.saveDebtsToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error en crédito: ${errorMessage}`);
     }
+  }
 
-    // Registrar egreso automático en Gastos Diarios con la categoría exacta de la deuda
-    await this.expensesService.addExpense({
-      date: draft.date,
-      person: debt.person,
-      category: debt.name,
-      description: `Abono a capital: ${debt.name}`,
-      amount: draft.amount,
-    });
-    this.toastService.success('Abono a capital aplicado exitosamente');
+  async addPrepayment(draft: PrepaymentDraft): Promise<void> {
+    return this.applyPrepayment(draft);
+  }
+
+  private saveDebtsToStorage(debts: Debt[]): void {
+    this.persistLocal(debts);
   }
 
   private persistLocal(debts: Debt[]): void {
@@ -610,30 +655,41 @@ export class DebtsService {
   }
 
   private setupRealtime(): void {
-    const proc = (globalThis as any).process;
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
       return;
     }
 
+    if (this.realtimeChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.realtimeChannel = this.supabase.client
         .channel('public:debts')
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'debts' },
-          (payload: any) => {
+          (payload: { eventType?: string; new?: Record<string, unknown>; old?: Record<string, unknown> }) => {
             if (Date.now() - this.lastLocalMutationTime < 2500) {
               return;
             }
             this.loadDebts();
             if (payload?.eventType === 'INSERT' && payload?.new) {
-              this.pushNotificationService.notifyIncomingDebt(payload.new);
+              this.pushNotificationService.notifyIncomingDebt(payload.new as Parameters<PushNotificationService['notifyIncomingDebt']>[0]);
             } else if (payload?.eventType === 'DELETE' && payload?.old) {
-              this.pushNotificationService.notifyIncomingDebtDeleted(payload.old);
+              this.pushNotificationService.notifyIncomingDebtDeleted(payload.old as Parameters<PushNotificationService['notifyIncomingDebtDeleted']>[0]);
             }
           },
         )
         .subscribe();
+
+      this.destroyRef.onDestroy(() => {
+        if (this.realtimeChannel) {
+          void this.supabase.client.removeChannel(this.realtimeChannel);
+          this.realtimeChannel = null;
+        }
+      });
     } catch {
       // Realtime no disponible
     }

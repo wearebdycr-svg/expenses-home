@@ -24,6 +24,7 @@ import { FixedExpensesQuickModal } from './features/gastos-fijos/components/fixe
 import { Sidebar, type SidebarPageId } from './shared/ui/sidebar/sidebar';
 import { DailyReminderBanner } from './shared/ui/daily-reminder-banner/daily-reminder-banner';
 import { ToastContainer } from './shared/ui/toast-container/toast-container';
+import { ConfirmDialogComponent } from './shared/ui/confirm-dialog/confirm-dialog.component';
 import { AuthLogin } from './shared/ui/auth-login/auth-login';
 import { RemoteConfigService } from './core/services/remote-config.service';
 import { SupabaseAuthService } from './core/services/supabase-auth.service';
@@ -51,6 +52,7 @@ export { ACTIVE_PAGE_STORAGE_KEY, VALID_SIDEBAR_PAGES };
     ProyectosPage,
     DailyReminderBanner,
     ToastContainer,
+    ConfirmDialogComponent,
     AuthLogin,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,

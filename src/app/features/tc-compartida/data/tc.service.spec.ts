@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { SupabaseService } from '../../../core/services/supabase.service';
+import { ToastService } from '../../../core/services/toast.service';
 import { ExpensesService } from '../../gastos/data/expenses.service';
-import { TcService } from './tc.service';
+import { TcService, calculateAmortizedPendingDebt } from './tc.service';
 
 describe('TcService - Módulo TC Compartida y Conciliación', () => {
   let tcService: TcService;
@@ -445,6 +448,426 @@ describe('TcService - Módulo TC Compartida y Conciliación', () => {
     tcService.deleteCard(newCard.id);
     expect(tcService.cards().length).toBe(initialCount);
     expect(tcService.cards().some((c) => c.id === newCard.id)).toBe(false);
+  });
+
+  describe('Caracterización de Invariantes FIFO y Cuotas (Zona Crítica)', () => {
+    it('1. Amortización FIFO pura sin abonos: Consumo de $200.000 sin abonos retorna $200.000 pendiente', () => {
+      const expenses = [{ date: '2026-05-01', amount: 200_000 }];
+      const payments: { date: string; amount: number }[] = [];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(200_000);
+    });
+
+    it('2. Abono parcial: Consumo de $200.000 con abono posterior de $80.000 deja saldo pendiente de $120.000', () => {
+      const expenses = [{ date: '2026-05-01', amount: 200_000 }];
+      const payments = [{ date: '2026-05-10', amount: 80_000 }];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(120_000);
+    });
+
+    it('3. Abono exacto: Consumo de $150.000 con abono posterior de $150.000 deja saldo pendiente $0', () => {
+      const expenses = [{ date: '2026-05-01', amount: 150_000 }];
+      const payments = [{ date: '2026-05-10', amount: 150_000 }];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(0);
+    });
+
+    it('4. Orden cronológico FIFO: Dos consumos ($100.000 y $150.000) con abono posterior de $120.000 deja saldo $130.000', () => {
+      const expenses = [
+        { date: '2026-05-01', amount: 100_000 },
+        { date: '2026-05-10', amount: 150_000 },
+      ];
+      const payments = [{ date: '2026-05-15', amount: 120_000 }];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(130_000);
+    });
+
+    it('5. Invariante temporal D_consumo <= D_pago: Abono anterior NO amortiza consumo posterior', () => {
+      const expenses = [{ date: '2026-05-10', amount: 100_000 }];
+      const payments = [{ date: '2026-05-01', amount: 100_000 }];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(100_000);
+    });
+
+    it('6. Filtro de fecha de corte maxDate: Consumos y abonos posteriores a maxDate son ignorados', () => {
+      const expenses = [
+        { date: '2026-05-01', amount: 200_000 },
+        { date: '2026-05-20', amount: 150_000 },
+      ];
+      const payments = [
+        { date: '2026-05-05', amount: 50_000 },
+        { date: '2026-05-25', amount: 100_000 },
+      ];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments, '2026-05-15')).toBe(150_000);
+    });
+
+    it('7. División de cuotas 50/50 y métricas por responsable en consumos compartidos', () => {
+      tcService.setYear(2026);
+      tcService.setMonth(5);
+
+      tcService.addTcExpense({
+        date: '2026-05-05',
+        person: 'Compartido',
+        description: 'Mercado familiar compartido',
+        amount: 300_000,
+        category: 'Mercado',
+      });
+
+      const metrics = tcService.personMetrics();
+      const compartidoMetric = metrics.find((m) => m.person === 'Compartido')!;
+      const bennyMetric = metrics.find((m) => m.person === 'Benny')!;
+      const charlieMetric = metrics.find((m) => m.person === 'Charlie')!;
+
+      expect(compartidoMetric.consumptions).toBe(300_000);
+      expect(compartidoMetric.consumptions / 2).toBe(150_000);
+      expect(bennyMetric.consumptions + compartidoMetric.consumptions / 2).toBe(150_000);
+      expect(charlieMetric.consumptions + compartidoMetric.consumptions / 2).toBe(150_000);
+      expect(compartidoMetric.percentageOfConsumptions).toBe(100);
+    });
+
+    it('8. Sobreasignación de abonos: Un abono mayor a los consumos existentes no genera saldo negativo (queda en $0)', () => {
+      const expenses = [{ date: '2026-05-01', amount: 100_000 }];
+      const payments = [{ date: '2026-05-10', amount: 250_000 }];
+
+      expect(calculateAmortizedPendingDebt(expenses, payments)).toBe(0);
+    });
+  });
+
+  describe('Corrección de Defectos Críticos en TcService (REQ-SYNC-02)', () => {
+    it('actualiza lastLocalMutationTime al invocar updateTcExpense y deleteTcExpense para suprimir ecos Realtime dentro de 2500ms', () => {
+      tcService.addTcExpense({
+        date: '2026-07-05',
+        person: 'Benny',
+        description: 'Gasto inicial',
+        amount: 100_000,
+      });
+      const item = tcService.allTcExpenses()[0];
+
+      // Resetear marca de tiempo
+      (tcService as unknown as { lastLocalMutationTime: number }).lastLocalMutationTime = 0;
+
+      const beforeUpdate = Date.now();
+      tcService.updateTcExpense(item.id, {
+        ...item,
+        amount: 120_000,
+      });
+      const afterUpdateTime = (tcService as unknown as { lastLocalMutationTime: number })
+        .lastLocalMutationTime;
+
+      expect(afterUpdateTime).toBeGreaterThanOrEqual(beforeUpdate);
+      expect(Date.now() - afterUpdateTime).toBeLessThan(2500);
+
+      // Resetear marca de tiempo antes de eliminar
+      (tcService as unknown as { lastLocalMutationTime: number }).lastLocalMutationTime = 0;
+
+      const beforeDelete = Date.now();
+      tcService.deleteTcExpense(item.id);
+      const afterDeleteTime = (tcService as unknown as { lastLocalMutationTime: number })
+        .lastLocalMutationTime;
+
+      expect(afterDeleteTime).toBeGreaterThanOrEqual(beforeDelete);
+      expect(Date.now() - afterDeleteTime).toBeLessThan(2500);
+    });
+
+    it('preserva currency, amountUsd y exchangeRate al ejecutar Deshacer tras deleteTcExpense', () => {
+      const toastService = TestBed.inject(ToastService);
+      let capturedUndoAction: (() => void) | undefined;
+
+      vi.spyOn(toastService, 'success').mockImplementation((_msg, action) => {
+        if (action?.onClick) {
+          capturedUndoAction = action.onClick;
+        }
+        return 'toast-1';
+      });
+
+      tcService.addTcExpense({
+        date: '2026-07-10',
+        person: 'Charlie',
+        description: 'Suscripción Cloud USD',
+        amount: 205_000,
+        category: 'Tecnología',
+        currency: 'USD',
+        amountUsd: 50,
+        exchangeRate: 4100,
+      });
+
+      const created = tcService.allTcExpenses()[0];
+      expect(created.currency).toBe('USD');
+      expect(created.amountUsd).toBe(50);
+      expect(created.exchangeRate).toBe(4100);
+
+      tcService.deleteTcExpense(created.id);
+      expect(tcService.allTcExpenses().length).toBe(0);
+      expect(capturedUndoAction).toBeDefined();
+
+      // Simular clic en "Deshacer"
+      capturedUndoAction!();
+
+      expect(tcService.allTcExpenses().length).toBe(1);
+      const restored = tcService.allTcExpenses()[0];
+      expect(restored.description).toBe('Suscripción Cloud USD');
+      expect(restored.amount).toBe(205_000);
+      expect(restored.currency).toBe('USD');
+      expect(restored.amountUsd).toBe(50);
+      expect(restored.exchangeRate).toBe(4100);
+    });
+
+    it('no re-inserta tarjetas obsoletas de localStorage cuando loadCards() recibe las tarjetas vigentes de Supabase', async () => {
+      const supabaseService = TestBed.inject(SupabaseService);
+
+      // Simular que localStorage tiene una tarjeta vieja eliminada en otro dispositivo
+      const staleLocalCards = [
+        {
+          id: 'tarjeta-vieja',
+          name: 'Tarjeta Vieja Eliminada',
+          bank: 'Banco Viejo',
+          lastDigits: '1111',
+          person: 'Benny',
+          themeId: 'emerald',
+          color: '#10b981',
+          gradient: 'linear-gradient(135deg, #10b981, #059669)',
+          paymentCategory: 'TC-compartida',
+          isDefault: false,
+          status: 'activa',
+        },
+        {
+          id: 'tarjeta-activa',
+          name: 'Tarjeta Activa',
+          bank: 'Bancolombia',
+          lastDigits: '2222',
+          person: 'Compartido',
+          themeId: 'emerald',
+          color: '#10b981',
+          gradient: 'linear-gradient(135deg, #10b981, #059669)',
+          paymentCategory: 'TC-compartida',
+          isDefault: true,
+          status: 'activa',
+        },
+      ];
+      localStorage.setItem('expenses_home_tc_cards_v1', JSON.stringify(staleLocalCards));
+
+      // Mockear la consulta a Supabase tc_cards retornando únicamente tarjeta-activa
+      const mockOrder = vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: 'tarjeta-activa',
+            name: 'Tarjeta Activa',
+            bank: 'Bancolombia',
+            last_digits: '2222',
+            person: 'Compartido',
+            theme_id: 'emerald',
+            color: '#10b981',
+            gradient: 'linear-gradient(135deg, #10b981, #059669)',
+            payment_category: 'TC-compartida',
+            is_default: true,
+            status: 'activa',
+          },
+        ],
+        error: null,
+      });
+      const mockSelect = vi.fn().mockReturnValue({ order: mockOrder });
+      const mockUpsert = vi.fn().mockResolvedValue({ error: null });
+
+      const originalClient = supabaseService.client;
+      (supabaseService as unknown as { client: unknown }).client = {
+        from: (table: string) => {
+          if (table === 'tc_cards') {
+            return {
+              select: mockSelect,
+              upsert: mockUpsert,
+            };
+          }
+          return {
+            select: vi.fn().mockReturnValue({
+              order: vi.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+          };
+        },
+      };
+
+      const insertSpy = vi.spyOn(
+        tcService as unknown as { insertCardToDb: (card: unknown) => Promise<void> },
+        'insertCardToDb',
+      );
+
+      await tcService.loadCards();
+
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(mockUpsert).not.toHaveBeenCalled();
+      expect(tcService.cards().length).toBe(1);
+      expect(tcService.cards()[0].id).toBe('tarjeta-activa');
+      expect(tcService.cards().some((c) => c.id === 'tarjeta-vieja')).toBe(false);
+
+      (supabaseService as unknown as { client: unknown }).client = originalClient;
+    });
+  });
+
+  describe('Rollback optimista y sincronización de localStorage (REQ-UX-01)', () => {
+    it('revierte addTcExpense, updateTcExpense y deleteTcExpense en memoria y localStorage ante error de Supabase o fallo de red', async () => {
+      await tcService.addTcExpense({
+        date: '2026-07-10',
+        person: 'Benny',
+        description: 'Consumo inicial válido',
+        amount: 120_000,
+        category: 'Mercado',
+      });
+
+      const baseItem = tcService.allTcExpenses()[0];
+      expect(tcService.allTcExpenses().length).toBe(1);
+
+      const supabase = TestBed.inject(SupabaseService);
+      const toastService = TestBed.inject(ToastService);
+      const errorToastSpy = vi.spyOn(toastService, 'error');
+      const originalClient = supabase.client;
+
+      const singleSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'DB insert failed' } })
+        .mockRejectedValueOnce(new Error('Network insert failed'));
+
+      const updateEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'DB update failed' } })
+        .mockRejectedValueOnce(new Error('Network update failed'));
+
+      const deleteEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'DB delete failed' } })
+        .mockRejectedValueOnce(new Error('Network delete failed'));
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({ select: () => ({ single: singleSpy }) }),
+          update: () => ({ eq: updateEqSpy }),
+          delete: () => ({ eq: deleteEqSpy }),
+        }),
+      };
+
+      try {
+        // 1. Fallo en addTcExpense (DB error y Network error)
+        await tcService.addTcExpense({
+          date: '2026-07-11',
+          person: 'Charlie',
+          description: 'Consumo fallido DB',
+          amount: 50_000,
+        });
+        expect(tcService.allTcExpenses().length).toBe(1);
+        expect(JSON.parse(localStorage.getItem('expenses_home_tc_v1') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('DB insert failed'));
+
+        await tcService.addTcExpense({
+          date: '2026-07-12',
+          person: 'Charlie',
+          description: 'Consumo fallido Red',
+          amount: 60_000,
+        });
+        expect(tcService.allTcExpenses().length).toBe(1);
+        expect(JSON.parse(localStorage.getItem('expenses_home_tc_v1') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network insert failed'));
+
+        // 2. Fallo en updateTcExpense (DB error y Network error)
+        await tcService.updateTcExpense(baseItem.id, {
+          ...baseItem,
+          description: 'Editado fallido 1',
+          amount: 999_000,
+        });
+        expect(tcService.allTcExpenses()[0].description).toBe('Consumo inicial válido');
+        expect(tcService.allTcExpenses()[0].amount).toBe(120_000);
+        expect(
+          JSON.parse(localStorage.getItem('expenses_home_tc_v1') || '[]')[0].description,
+        ).toBe('Consumo inicial válido');
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('DB update failed'));
+
+        await tcService.updateTcExpense(baseItem.id, {
+          ...baseItem,
+          description: 'Editado fallido 2',
+          amount: 888_000,
+        });
+        expect(tcService.allTcExpenses()[0].description).toBe('Consumo inicial válido');
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network update failed'));
+
+        // 3. Fallo en deleteTcExpense (DB error y Network error)
+        await tcService.deleteTcExpense(baseItem.id);
+        expect(tcService.allTcExpenses().length).toBe(1);
+        expect(tcService.allTcExpenses()[0].id).toBe(baseItem.id);
+        expect(JSON.parse(localStorage.getItem('expenses_home_tc_v1') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('DB delete failed'));
+
+        await tcService.deleteTcExpense(baseItem.id);
+        expect(tcService.allTcExpenses().length).toBe(1);
+        expect(JSON.parse(localStorage.getItem('expenses_home_tc_v1') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network delete failed'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+
+    it('revierte addCard, updateCard y deleteCard en cardsSignal y localStorage ante fallo de Supabase', async () => {
+      const initialCards = tcService.cards();
+      const targetCard = initialCards[0];
+
+      const supabase = TestBed.inject(SupabaseService);
+      const toastService = TestBed.inject(ToastService);
+      const errorToastSpy = vi.spyOn(toastService, 'error');
+      const originalClient = supabase.client;
+
+      const upsertSpy = vi.fn().mockResolvedValueOnce({ error: { message: 'Card upsert failed' } });
+      const updateEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ error: { message: 'Card update failed' } });
+      const deleteEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ error: { message: 'Card delete failed' } });
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          upsert: upsertSpy,
+          update: () => ({ eq: updateEqSpy }),
+          delete: () => ({ eq: deleteEqSpy }),
+        }),
+      };
+
+      try {
+        tcService.addCard({
+          name: 'TC Fallida',
+          bank: 'Banco Test',
+          lastDigits: '0000',
+          person: 'Benny',
+          themeId: 'emerald',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(tcService.cards().length).toBe(initialCards.length);
+        expect(JSON.parse(localStorage.getItem('expenses_home_tc_cards_v1') || '[]').length).toBe(
+          initialCards.length,
+        );
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Card upsert failed'));
+
+        tcService.updateCard(targetCard.id, {
+          name: 'Nombre Fallido',
+          bank: targetCard.bank,
+          lastDigits: targetCard.lastDigits,
+          person: targetCard.person,
+          themeId: targetCard.themeId,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(tcService.cards().find((c) => c.id === targetCard.id)?.name).toBe(targetCard.name);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Card update failed'));
+
+        tcService.deleteCard(targetCard.id);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(tcService.cards().some((c) => c.id === targetCard.id)).toBe(true);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Card delete failed'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
   });
 });
 

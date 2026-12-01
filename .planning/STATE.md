@@ -1,39 +1,48 @@
 # STATE.md — Estado Vivo del Proyecto
 
-> **Fecha de actualización:** 2026-11-12  
+> **Fecha de actualización:** 2026-11-30  
 > **Milestone activo:** Estabilización Técnica, Confiabilidad y Seguridad Operativa  
-> **Fase actual:** **Fase 1 completada y verificada** (Listo para planificar Fase 2)
+> **Fase actual:** **Milestone Completado (Fases 1–4 verificadas al 100 %)**
 
 ---
 
 ## 1. Posición Actual
 
-- **Git / Ambientes:** Rama `develop` con Fase 1 ejecutada (listo para commit y push).
-- **Base de Datos Supabase:** `supabase/security_hardening_rls.sql` ejecutado en DEV y PROD; `supabase/cron_executions_schema.sql` listo para ejecutar en Supabase SQL Editor.
-- **Automatizaciones Externas:** `automation/bancolombia-sync/bancolombia-sync.gs` operativo en producción (migración a `api/bancolombia-sync.js` programada para **Fase 4**).
+- **Git / Ambientes:** Rama `develop` con Fases 1, 2, 3 y 4 ejecutadas (listo para commit y push).
+- **Base de Datos Supabase:** Esquema consolidado en `supabase/migrations/` (`0001`..`0003`) y scripts históricos archivados en `supabase/legacy/`.
+- **Automatizaciones Externas:** `automation/bancolombia-sync/bancolombia-sync.gs` migrado a `/api/bancolombia-sync` con `BANCOLOMBIA_SYNC_SECRET` (sin `SUPABASE_SERVICE_ROLE_KEY`).
 - **CI/CD Principal:** GitHub Actions (`.github/workflows/tests.yml` actualizado con `typecheck` y `test:api`).
 
 ### Progreso por Fase
 - [x] **Fase 1:** Integridad de Presupuestos, Estado Cron y Cobertura `api/` (`REQ-CRON-01`, `REQ-BUD-01`, `REQ-TEST-01`, `REQ-CI-01`)
   - [x] `01-01-PLAN.md`: Aislamiento en `cron_executions`, tests serverless y gates CI
   - [x] `01-02-PLAN.md`: Filtrado de sentinelas y no-resurrección de presupuestos en `RemoteConfigService`
-- [ ] **Fase 2:** Sincronización Realtime, Rollback Optimista y Resumen Anual (`REQ-SYNC-01`, `REQ-SYNC-02`, `REQ-RT-01`, `REQ-UX-01`, `REQ-UX-02`)
-- [ ] **Fase 3:** Tipado Estricto Progresivo, ESLint y Cierre `PLAN.md` 2.9 (`REQ-LINT-01`, `REQ-VAL-01`, `REQ-TS-01`, `REQ-TS-02`)
-- [ ] **Fase 4:** Migraciones SQL Versionadas, Higiene de Scripts y Auth Bancolombia Sync (`REQ-DB-01`, `REQ-HYG-01`, `REQ-SEC-01`)
+- [x] **Fase 2:** Sincronización Realtime, Rollback Optimista y Resumen Anual (`REQ-SYNC-01`, `REQ-SYNC-02`, `REQ-RT-01`, `REQ-UX-01`, `REQ-UX-02`)
+  - [x] `02-01-PLAN.md`: Caracterización y corrección de bugs en TcService (Zona Crítica)
+  - [x] `02-02-PLAN.md`: Resumen Anual reactivo, ciclo de vida Realtime con DestroyRef y script de migración SQL
+  - [x] `02-03-PLAN.md`: Estandarización de snapshot y rollback optimista con ToastService en los 7 servicios CRUD
+  - [x] `02-04-PLAN.md`: Diálogo de confirmación no bloqueante ConfirmDialog y feedback asíncrono en GastosFijosPage
+- [x] **Fase 3:** Tipado Estricto Progresivo, ESLint y Cierre `PLAN.md` 2.9 (`REQ-LINT-01`, `REQ-VAL-01`, `REQ-TS-01`, `REQ-TS-02`)
+  - [x] `03-01-PLAN.md`: Higiene ESLint (`ignores` + `no-explicit-any: 'error'`) y erradicación de los 52 `any`
+  - [x] `03-02-PLAN.md`: Protección de tags `[Deuda: ...]` / `[Evento: ...]` en `ExpenseFormModal` y TypeScript Sub-etapa 1
+  - [x] `03-03-PLAN.md`: Activación de `"strict": true`, verificación integral y cierre `PLAN.md` 2.9
+- [x] **Fase 4:** Migraciones SQL Versionadas, Higiene de Scripts y Auth Bancolombia Sync (`REQ-DB-01`, `REQ-HYG-01`, `REQ-SEC-01`)
+  - [x] `04-01-PLAN.md`: Migraciones secuenciales en `supabase/migrations/`, archivo a `supabase/legacy/` y saneo de datos privados
+  - [x] `04-02-PLAN.md`: Endpoint `api/bancolombia-sync.js`, tests offline y migración de `bancolombia-sync.gs` sin `service_role`
 
 ---
 
-## 2. Línea Base Técnica Verificada (Post-Fase 1, `2026-11-12`)
+## 2. Línea Base Técnica Verificada (Cierre Milestone, `2026-11-30`)
 
-Resultados observados tras la ejecución de la Fase 1:
+Resultados observados tras la ejecución de la Fase 4:
 
 | Verificación | Comando | Resultado Actual | Notas |
 | :--- | :--- | :--- | :--- |
-| **Compilación TS** | `npm run typecheck` (`npx tsc --noEmit`) | **0 errores** | Compilación estática limpia. |
-| **Tests Serverless** | `npm run test:api` (`node --test api/*.test.mjs`) | **14/14 pasando** (2 suites, 182 ms) | 8 tests de `security.test.mjs` + 6 tests de `cron-reminder.test.mjs`. |
-| **Tests Frontend** | `HOME=/tmp npx ng test --watch=false` | **346/346 pasando** (60 archivos) | +5 tests en `remote-config.service.spec.ts` con cobertura de sentinelas y no-resurrección. |
-| **Linter / SAST** | `HOME=/tmp npm run lint` | **0 errores, 118 advertencias** | Cero errores, -3 advertencias frente a línea base. |
-| **Build Producción**| `HOME=/tmp npm run build` | **0 errores (Exit code 0)** | Bundle generado exitosamente en `dist/expenses-home` (1.39 MB). |
+| **Compilación TS** | `npm run typecheck` (`npx tsc --noEmit`) | **0 errores** | `"strict": true` activo en `tsconfig.json`. |
+| **Tests Serverless** | `npm run test:api` (`node --test api/*.test.mjs`) | **20/20 pasando** (3 suites) | `bancolombia-sync.test.mjs` (6) + `cron-reminder.test.mjs` (6) + `security.test.mjs` (8). |
+| **Tests Frontend** | `HOME=/tmp npx ng test --watch=false` | **399/399 pasando** (64 archivos) | Incluye suites de biometría, caracterización `TcService`, rollback y `ConfirmDialog`. |
+| **Linter / SAST** | `HOME=/tmp npm run lint` | **0 errores, 40 advertencias** | 0 advertencias `no-explicit-any`; regla en `'error'`. |
+| **Build Producción**| `HOME=/tmp npm run build` | **0 errores (Exit code 0)** | Bundle generado exitosamente en `dist/expenses-home` (1.41 MB). |
 
 ---
 

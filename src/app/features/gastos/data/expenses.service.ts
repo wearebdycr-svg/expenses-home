@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { PushNotificationService } from '../../../core/services/push-notification.service';
 import { ToastService } from '../../../core/services/toast.service';
@@ -49,6 +49,8 @@ export class ExpensesService {
   private readonly supabase = inject(SupabaseService);
   private readonly toastService = inject(ToastService);
   private readonly pushNotificationService = inject(PushNotificationService);
+  private readonly destroyRef = inject(DestroyRef);
+  private realtimeChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   private readonly expenses = signal<Expense[]>([]);
   private lastLocalMutationTime = 0;
@@ -198,41 +200,28 @@ export class ExpensesService {
       }
 
       if (data) {
-        // Separar gastos asignados a 'Compartido' para que NO aparezcan en Gastos Diarios
-        // y migrarlos automáticamente a tc_expenses.
-        const sharedToMigrate: any[] = [];
-        const nonSharedData: any[] = [];
+        // Filtrar gastos asignados a 'Compartido' para que NO aparezcan en Gastos Diarios
+        const nonSharedData = data.filter((item) => item.person !== 'Compartido');
 
-        for (const item of data) {
-          if (item.person === 'Compartido') {
-            sharedToMigrate.push(item);
-          } else {
-            nonSharedData.push(item);
-          }
-        }
-
-        const mapped: Expense[] = nonSharedData.map((item: any) => ({
-          id: String(item.id),
-          date: String(item.date),
-          person: item.person as ExpensePerson,
-          category: item.category as ExpenseCategory,
-          description: String(item.description),
-          amount: Number(item.amount),
-          createdAt: item.created_at ? String(item.created_at) : undefined,
-          currency: item.currency || 'COP',
-          amountUsd: item.amount_usd != null ? Number(item.amount_usd) : undefined,
-          exchangeRate: item.exchange_rate != null ? Number(item.exchange_rate) : undefined,
+        const mapped: Expense[] = nonSharedData.map((item: Record<string, unknown>) => ({
+          id: String(item['id']),
+          date: String(item['date']),
+          person: item['person'] as ExpensePerson,
+          category: item['category'] as ExpenseCategory,
+          description: String(item['description']),
+          amount: Number(item['amount']),
+          createdAt: item['created_at'] ? String(item['created_at']) : undefined,
+          currency: (item['currency'] as 'COP' | 'USD' | undefined) || 'COP',
+          amountUsd: item['amount_usd'] != null ? Number(item['amount_usd']) : undefined,
+          exchangeRate: item['exchange_rate'] != null ? Number(item['exchange_rate']) : undefined,
         }));
         this.expenses.set(mapped);
         this.error.set(null);
-
-        if (sharedToMigrate.length > 0) {
-          this.migrateSharedExpensesToTc(sharedToMigrate);
-        }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error de conexión a Supabase:', err);
-      this.error.set(err?.message ?? 'Error inesperado de conexión');
+      const message = err instanceof Error ? err.message : 'Error inesperado de conexión';
+      this.error.set(message);
     } finally {
       if (showLoading) {
         this.loading.set(false);
@@ -240,33 +229,9 @@ export class ExpensesService {
     }
   }
 
-  private async migrateSharedExpensesToTc(sharedExpenses: any[]): Promise<void> {
-    try {
-      for (const item of sharedExpenses) {
-        const cat = item.category || 'General';
-        const expenseCategory = (cat === 'TC-compartida' || cat.startsWith('TC:')) ? 'General' : cat;
-        await this.supabase.client.from('tc_expenses').insert([
-          {
-            date: item.date,
-            person: 'Compartido',
-            category: expenseCategory,
-            description: item.description,
-            amount: item.amount,
-            currency: item.currency || 'COP',
-            amount_usd: item.amount_usd,
-            exchange_rate: item.exchange_rate,
-          },
-        ]);
-        await this.supabase.client.from('expenses').delete().eq('id', item.id);
-      }
-      console.log(`✅ [AUTO-MIGRATION] ${sharedExpenses.length} gastos compartidos migrados a tc_expenses.`);
-    } catch (err) {
-      console.warn('Error migrando gastos compartidos a tc_expenses:', err);
-    }
-  }
-
   async addExpense(draft: ExpenseDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.expenses();
     const tempId = generateExpenseId();
     const optimisticExpense: Expense = { ...draft, id: tempId };
 
@@ -293,31 +258,34 @@ export class ExpensesService {
 
       if (error) {
         console.error('Error insertando gasto en Supabase:', error);
+        this.expenses.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error guardando gasto en base de datos: ${error.message}`);
-        // Revertir optimista si falló
-        this.expenses.update((list) => list.filter((exp) => exp.id !== tempId));
         return;
       }
 
       if (data) {
-        // Actualizar id en silencio en el objeto existente sin recrear el array para evitar saltos visuales en gráficos
-        const found = this.expenses().find((exp) => exp.id === tempId);
-        if (found) {
-          found.id = String(data.id);
-        }
+        // Reemplazar el ID temporal de forma inmutable
+        this.expenses.update((list) =>
+          list.map((exp) => (exp.id === tempId ? { ...exp, id: String(data.id) } : exp)),
+        );
       }
       this.toastService.success('Gasto registrado exitosamente');
       // La notificación general de nuevo gasto la despacha automáticamente el Database Webhook de Supabase.
       // Aquí evaluamos si el gasto excede los topes de presupuesto de Remote Config:
       this.pushNotificationService.checkBudgetThresholdAlert(draft, this.expenses());
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al insertar gasto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.expenses.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error guardando gasto en base de datos: ${errorMessage}`);
     }
   }
 
   async updateExpense(id: string, draft: ExpenseDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.expenses();
     // Actualización optimista local inmediata
     this.expenses.update((list) =>
       list.map((exp) => (exp.id === id ? { ...draft, id } : exp)),
@@ -340,20 +308,25 @@ export class ExpensesService {
 
       if (error) {
         console.error('Error actualizando gasto en Supabase:', error);
+        this.expenses.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error actualizando gasto en base de datos: ${error.message}`);
         return;
       }
       this.toastService.success('Gasto actualizado exitosamente');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al actualizar gasto:', err);
-      this.toastService.error('Error de conexión al actualizar gasto');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.expenses.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error actualizando gasto en base de datos: ${errorMessage}`);
     }
   }
 
   async deleteExpense(id: string): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const existing = this.expenses().find((exp) => exp.id === id);
+    const previous = this.expenses();
+    const existing = previous.find((exp) => exp.id === id);
 
     // Actualización optimista local inmediata
     this.expenses.update((list) => list.filter((exp) => exp.id !== id));
@@ -385,12 +358,16 @@ export class ExpensesService {
 
       if (error) {
         console.error('Error eliminando gasto en Supabase:', error);
+        this.expenses.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error eliminando gasto en base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al eliminar gasto:', err);
-      this.toastService.error('Error de conexión al eliminar gasto');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.expenses.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error eliminando gasto en base de datos: ${errorMessage}`);
     }
   }
 
@@ -417,24 +394,28 @@ export class ExpensesService {
       if (error) {
         console.warn('Error al actualizar categoría en cascada en Supabase:', error.message);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error de red al actualizar categoría en cascada:', err);
     }
   }
 
   private setupRealtime(): void {
-    const proc = (globalThis as any).process;
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
       return;
     }
 
+    if (this.realtimeChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.realtimeChannel = this.supabase.client
         .channel('public:expenses')
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'expenses' },
-          (payload: any) => {
+          (payload: { eventType?: string; new?: Record<string, unknown>; old?: Record<string, unknown> }) => {
             // Ignorar eventos de eco causados por mutaciones de este mismo cliente para no recrear los gráficos
             if (Date.now() - this.lastLocalMutationTime < 2500) {
               return;
@@ -442,13 +423,20 @@ export class ExpensesService {
             this.loadExpenses(false);
 
             if (payload?.eventType === 'INSERT' && payload?.new) {
-              this.pushNotificationService.notifyIncomingExpense(payload.new);
+              this.pushNotificationService.notifyIncomingExpense(payload.new as Parameters<PushNotificationService['notifyIncomingExpense']>[0]);
             } else if (payload?.eventType === 'DELETE' && payload?.old) {
-              this.pushNotificationService.notifyIncomingExpenseDeleted(payload.old);
+              this.pushNotificationService.notifyIncomingExpenseDeleted(payload.old as Parameters<PushNotificationService['notifyIncomingExpenseDeleted']>[0]);
             }
           },
         )
         .subscribe();
+
+      this.destroyRef.onDestroy(() => {
+        if (this.realtimeChannel) {
+          void this.supabase.client.removeChannel(this.realtimeChannel);
+          this.realtimeChannel = null;
+        }
+      });
     } catch (err) {
       console.warn('Realtime subscription no disponible para expenses:', err);
     }

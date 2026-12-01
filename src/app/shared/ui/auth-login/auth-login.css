@@ -366,3 +366,38 @@
   color: #7dd3fc;
   text-decoration: underline;
 }
+
+.biometric-opt-in {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+  text-align: left;
+}
+
+.biometric-opt-in input[type='checkbox'] {
+  accent-color: #38bdf8;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.forget-biometric-btn {
+  display: block;
+  margin: 0.5rem auto 0;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0.25rem 0.5rem;
+  transition: color 0.2s;
+}
+
+.forget-biometric-btn:hover {
+  color: #fca5a5;
+  text-decoration: underline;
+}

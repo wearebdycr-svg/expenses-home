@@ -80,9 +80,9 @@ export class IncomeBarChart {
       },
       tooltip: {
         enabled: false,
-        external: externalTooltipHandler((tooltip) => {
+        external: externalTooltipHandler<'bar'>((tooltip) => {
           const rawTitle = tooltip.title[0] ?? '';
-          const monthIndex = MONTH_ABBREVIATIONS.indexOf(rawTitle as any);
+          const monthIndex = (MONTH_ABBREVIATIONS as readonly string[]).indexOf(rawTitle);
           const fullMonthName = monthIndex >= 0 ? MONTHS[monthIndex] : rawTitle;
           let total = 0;
           const rows = tooltip.dataPoints.map((point) => {

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
 import { Badge } from '../../../../shared/ui/badge/badge';
 import { Icon } from '../../../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import {
   PERSON_COLORS,
   SOURCE_COLORS,
@@ -19,6 +20,7 @@ import { IncomesService } from '../../data/incomes.service';
 })
 export class IncomeTable {
   private readonly incomesService = inject(IncomesService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   edit = output<Income>();
 
@@ -32,10 +34,15 @@ export class IncomeTable {
     this.edit.emit(income);
   }
 
-  protected onDelete(income: Income): void {
-    const confirmed = window.confirm(`¿Eliminar el ingreso "${income.description}"?`);
+  protected async onDelete(income: Income): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar ingreso',
+      message: `¿Eliminar el ingreso "${income.description}"?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
     if (confirmed) {
-      this.incomesService.deleteIncome(income.id);
+      void this.incomesService.deleteIncome(income.id);
     }
   }
 }

@@ -75,7 +75,7 @@ export class DebtPaymentsChart {
     },
   };
 
-  private customTooltipHandler(context: { chart: any; tooltip: TooltipModel<'bar'> }): void {
+  private customTooltipHandler(context: { chart: { canvas: HTMLCanvasElement }; tooltip: TooltipModel<'bar'> }): void {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) return;

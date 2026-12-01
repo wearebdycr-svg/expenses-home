@@ -83,4 +83,82 @@ describe('ResumenService', () => {
     expect(kpis.totalIncomeYTD).toBe(0);
     expect(service.person()).toBe('Benny');
   });
+
+  it('invalidates cached dbRows and recalculates summaryRows immediately when expenses or incomes mutate', () => {
+    // 1. Flush initial effect before populating cached dbRows
+    TestBed.flushEffects();
+
+    // 2. Simular un estado inicial en caché desde la vista SQL v_monthly_summary
+    service.dbRows.set({
+      1: {
+        year: 2026,
+        month: 1,
+        income_benny: 5_000_000,
+        income_charlie: 0,
+        total_income: 5_000_000,
+        expense_benny: 1_000_000,
+        expense_charlie: 0,
+        expense_compartido: 0,
+        total_expense: 1_000_000,
+        balance: 4_000_000,
+        savings_rate: 80,
+      },
+    });
+
+    expect(service.summaryRows()[0].balance).toBe(4_000_000);
+
+    // Espiar loadYearSummary para que no sobreescriba dbRows durante la verificación inmediata en memoria
+    const loadSpy = vi.spyOn(service, 'loadYearSummary').mockResolvedValue();
+
+    // 3. Registrar ingreso y gasto en memoria
+    incomesService.addIncome({
+      date: '2026-01-10',
+      person: 'Benny',
+      source: 'Salario',
+      description: 'Salario Enero',
+      amount: 5_000_000,
+    });
+    expensesService.addExpense({
+      date: '2026-01-12',
+      person: 'Benny',
+      category: 'Hogar',
+      description: 'Servicios',
+      amount: 2_000_000,
+    });
+
+    // Ejecutar el effect reactivo
+    TestBed.flushEffects();
+
+    // 4. Verificar que dbRows fue invalidado a null y summaryRows recalculó al instante con el nuevo balance (3_000_000)
+    expect(service.dbRows()).toBeNull();
+    expect(service.summaryRows()[0].totalIncome).toBe(5_000_000);
+    expect(service.summaryRows()[0].totalExpense).toBe(2_000_000);
+    expect(service.summaryRows()[0].balance).toBe(3_000_000);
+    expect(loadSpy).toHaveBeenCalledWith(2026);
+  });
+
+  it('invalidateSummary resets dbRows to null and triggers loadYearSummary', () => {
+    service.dbRows.set({
+      1: {
+        year: 2026,
+        month: 1,
+        income_benny: 3_000_000,
+        income_charlie: 0,
+        total_income: 3_000_000,
+        expense_benny: 500_000,
+        expense_charlie: 0,
+        expense_compartido: 0,
+        total_expense: 500_000,
+        balance: 2_500_000,
+        savings_rate: 83.33,
+      },
+    });
+
+    const loadSpy = vi.spyOn(service, 'loadYearSummary').mockResolvedValue();
+
+    service.invalidateSummary();
+
+    expect(service.dbRows()).toBeNull();
+    expect(loadSpy).toHaveBeenCalledWith(2026);
+  });
 });

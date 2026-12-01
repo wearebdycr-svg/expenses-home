@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PushNotificationService } from '../../../core/services/push-notification.service';
@@ -35,6 +35,8 @@ export class FixedExpensesService {
   private readonly toastService = inject(ToastService);
   private readonly pushNotificationService = inject(PushNotificationService);
   private readonly expensesService = inject(ExpensesService);
+  private readonly destroyRef = inject(DestroyRef);
+  private realtimeChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   private readonly fixedExpensesSignal = signal<FixedExpense[]>(this.loadFromStorage());
   readonly fixedExpenses = this.fixedExpensesSignal.asReadonly();
@@ -283,6 +285,7 @@ export class FixedExpensesService {
 
   async addFixedExpense(draft: FixedExpenseDraft): Promise<FixedExpense> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.fixedExpensesSignal();
     const tempId = `fe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const diaLimite = draft.dia_limite_mes ?? draft.dueDay;
     const newFixed: FixedExpense = {
@@ -339,25 +342,37 @@ export class FixedExpensesService {
 
       if (error) {
         console.error('Error insertando gasto fijo en Supabase:', error.message);
-        this.toastService.show(`Guardado localmente. (BD: ${error.message})`, { type: 'warning' });
-      } else if (data) {
-        newFixed.id = String(data.id);
+        this.fixedExpensesSignal.set(previous);
+        this.saveToStorage(previous);
+        this.toastService.error(`Error al guardar gasto fijo: ${error.message}`);
+        return newFixed;
+      }
+
+      let finalFixed = newFixed;
+      if (data) {
+        const realId = String(data.id);
+        finalFixed = { ...newFixed, id: realId };
         this.fixedExpensesSignal.update((list) => {
-          const updated = list.map((f) => (f.id === tempId ? { ...f, id: String(data.id) } : f));
+          const updated = list.map((f) => (f.id === tempId ? { ...f, id: realId } : f));
           this.saveToStorage(updated);
           return updated;
         });
-        this.toastService.show(`Gasto fijo "${newFixed.name}" creado con éxito`, { type: 'success' });
       }
-    } catch (err) {
+      this.toastService.show(`Gasto fijo "${finalFixed.name}" creado con éxito`, { type: 'success' });
+      return finalFixed;
+    } catch (err: unknown) {
       console.error('Error de red al crear gasto fijo:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.fixedExpensesSignal.set(previous);
+      this.saveToStorage(previous);
+      this.toastService.error(`Error al guardar gasto fijo: ${errorMessage}`);
+      return newFixed;
     }
-
-    return newFixed;
   }
 
   async updateFixedExpense(id: string, draft: FixedExpenseDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.fixedExpensesSignal();
     const diaLimite = draft.dia_limite_mes ?? draft.dueDay;
     this.fixedExpensesSignal.update((list) => {
       const updated = list.map((f) =>
@@ -406,19 +421,26 @@ export class FixedExpensesService {
 
       if (error) {
         console.error('Error actualizando gasto fijo en Supabase:', error.message);
-        this.toastService.show(`Error al sincronizar con BD: ${error.message}`, { type: 'error' });
+        this.fixedExpensesSignal.set(previous);
+        this.saveToStorage(previous);
+        this.toastService.error(`Error al guardar gasto fijo: ${error.message}`);
         return;
       }
-    } catch (err) {
-      console.error('Error de red al actualizar gasto fijo:', err);
-    }
 
-    this.toastService.show('Gasto fijo actualizado', { type: 'success' });
+      this.toastService.show('Gasto fijo actualizado', { type: 'success' });
+    } catch (err: unknown) {
+      console.error('Error de red al actualizar gasto fijo:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.fixedExpensesSignal.set(previous);
+      this.saveToStorage(previous);
+      this.toastService.error(`Error al guardar gasto fijo: ${errorMessage}`);
+    }
   }
 
   async deleteFixedExpense(id: string): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const fixed = this.fixedExpensesSignal().find((f) => f.id === id);
+    const previous = this.fixedExpensesSignal();
+    const fixed = previous.find((f) => f.id === id);
     if (!fixed) return;
 
     this.fixedExpensesSignal.update((list) => {
@@ -431,12 +453,18 @@ export class FixedExpensesService {
       const { error } = await this.supabase.client.from('fixed_expenses').delete().eq('id', id);
       if (error) {
         console.error('Error eliminando gasto fijo en Supabase:', error.message);
-        this.toastService.show(`Eliminado localmente. (BD: ${error.message})`, { type: 'warning' });
+        this.fixedExpensesSignal.set(previous);
+        this.saveToStorage(previous);
+        this.toastService.error(`Error al eliminar gasto fijo: ${error.message}`);
       } else {
         this.toastService.show(`Gasto fijo "${fixed.name}" eliminado`, { type: 'success' });
       }
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Error de red al eliminar gasto fijo:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.fixedExpensesSignal.set(previous);
+      this.saveToStorage(previous);
+      this.toastService.error(`Error al eliminar gasto fijo: ${errorMessage}`);
     }
   }
 
@@ -478,8 +506,17 @@ export class FixedExpensesService {
   }
 
   private setupRealtime(): void {
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
+    if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
+      return;
+    }
+
+    if (this.realtimeChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.realtimeChannel = this.supabase.client
         .channel('public:fixed_expenses')
         .on(
           'postgres_changes',
@@ -490,6 +527,13 @@ export class FixedExpensesService {
           },
         )
         .subscribe();
+
+      this.destroyRef.onDestroy(() => {
+        if (this.realtimeChannel) {
+          void this.supabase.client.removeChannel(this.realtimeChannel);
+          this.realtimeChannel = null;
+        }
+      });
     } catch (err) {
       console.warn('Realtime subscription no disponible para fixed_expenses:', err);
     }

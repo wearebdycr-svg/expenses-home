@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PushNotificationService, getWeekDateRange } from '../../../core/services/push-notification.service';
@@ -69,6 +69,9 @@ export class TcService {
   private readonly expensesService = inject(ExpensesService);
   private readonly toastService = inject(ToastService);
   private readonly pushNotificationService = inject(PushNotificationService);
+  private readonly destroyRef = inject(DestroyRef);
+  private tcExpensesChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
+  private tcCardsChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   // Tarjetas registradas
   private readonly cardsSignal = signal<TcCard[]>(this.loadCardsFromStorage());
@@ -129,45 +132,29 @@ export class TcService {
         return;
       }
 
-      const proc = (globalThis as any).process;
+      const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
       const isTest = Boolean(proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']);
 
       if (data && data.length > 0) {
         const deletedIds = this.getDeletedCardIds();
         const dbCards: TcCard[] = data
-          .map((row: any) => ({
-            id: String(row.id),
-            name: String(row.name),
-            bank: String(row.bank),
-            lastDigits: String(row.last_digits || row.lastDigits || ''),
-            person: row.person as ExpensePerson,
-            themeId: String(row.theme_id || row.themeId || 'emerald'),
-            color: String(row.color),
-            gradient: String(row.gradient),
-            quota: row.quota != null ? Number(row.quota) : undefined,
-            paymentCategory: row.payment_category || row.paymentCategory || 'TC-compartida',
-            isDefault: Boolean(row.is_default ?? row.isDefault),
-            description: row.description ? String(row.description) : undefined,
-            createdAt: row.created_at ? String(row.created_at) : undefined,
-            status: (row.status === 'cancelada' ? 'cancelada' : 'activa') as 'activa' | 'cancelada',
+          .map((row: Record<string, unknown>) => ({
+            id: String(row['id']),
+            name: String(row['name']),
+            bank: String(row['bank']),
+            lastDigits: String(row['last_digits'] || row['lastDigits'] || ''),
+            person: row['person'] as ExpensePerson,
+            themeId: String(row['theme_id'] || row['themeId'] || 'emerald'),
+            color: String(row['color']),
+            gradient: String(row['gradient']),
+            quota: row['quota'] != null ? Number(row['quota']) : undefined,
+            paymentCategory: (row['payment_category'] || row['paymentCategory'] || 'TC-compartida') as string,
+            isDefault: Boolean(row['is_default'] ?? row['isDefault']),
+            description: row['description'] ? String(row['description']) : undefined,
+            createdAt: row['created_at'] ? String(row['created_at']) : undefined,
+            status: (row['status'] === 'cancelada' ? 'cancelada' : 'activa') as 'activa' | 'cancelada',
           }))
-          .filter((c) => !deletedIds.has(c.id));
-
-        // Sincronización y reconciliación con tarjetas locales:
-        // Si en este dispositivo ya existía alguna tarjeta creada que no esté en Supabase,
-        // la subimos a la BD para compartirla de inmediato.
-        if (!isTest) {
-          const localCards = this.loadCardsFromStorage();
-          const dbCardIds = new Set(dbCards.map((c) => c.id));
-          const missingOnDb = localCards.filter((c) => !dbCardIds.has(c.id));
-
-          if (missingOnDb.length > 0) {
-            for (const card of missingOnDb) {
-              await this.insertCardToDb(card);
-              dbCards.push(card);
-            }
-          }
-        }
+          .filter((c) => c.status !== 'cancelada' && !deletedIds.has(c.id));
 
         this.cardsSignal.set(dbCards);
         this.saveCardsToStorage(dbCards);
@@ -185,14 +172,14 @@ export class TcService {
           await this.insertCardToDb(card);
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error al cargar tarjetas de crédito desde Supabase:', err);
     }
   }
 
-  private async insertCardToDb(card: TcCard): Promise<void> {
+  private async insertCardToDb(card: TcCard, previousCards?: TcCard[]): Promise<boolean> {
     try {
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         id: card.id,
         name: card.name,
         bank: card.bank,
@@ -220,11 +207,25 @@ export class TcService {
 
       if (error) {
         console.error('Error insertando tarjeta en Supabase (tc_cards):', error.message);
+        if (previousCards) {
+          this.cardsSignal.set(previousCards);
+          this.saveCardsToStorage(previousCards);
+        }
+        this.error.set(error.message);
         this.toastService.error(`Error guardando tarjeta en base de datos: ${error.message}`);
+        return false;
       }
-    } catch (err: any) {
+      return true;
+    } catch (err: unknown) {
       console.error('Error de red al insertar tarjeta en Supabase:', err);
-      this.toastService.error('Error de conexión al guardar tarjeta en base de datos');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      if (previousCards) {
+        this.cardsSignal.set(previousCards);
+        this.saveCardsToStorage(previousCards);
+      }
+      this.error.set(errorMessage);
+      this.toastService.error(`Error guardando tarjeta en base de datos: ${errorMessage}`);
+      return false;
     }
   }
 
@@ -240,6 +241,7 @@ export class TcService {
 
   addCard(draft: TcCardDraft): TcCard {
     this.lastLocalMutationTime = Date.now();
+    const previousCards = this.cardsSignal();
     const theme = TC_CARD_THEMES.find((t) => t.id === draft.themeId) ?? TC_CARD_THEMES[0];
     const newId = generateCardId(draft.name);
     this.unmarkCardAsDeleted(newId);
@@ -259,9 +261,7 @@ export class TcService {
       return updated;
     });
 
-    this.insertCardToDb(newCard).catch((err) => {
-      console.error('Error al persistir nueva tarjeta en Supabase:', err);
-    });
+    void this.insertCardToDb(newCard, previousCards);
 
     this.toastService.success(`Tarjeta "${newCard.name}" creada con éxito`);
     return newCard;
@@ -269,6 +269,7 @@ export class TcService {
 
   updateCard(id: string, draft: TcCardDraft): void {
     this.lastLocalMutationTime = Date.now();
+    const previousCards = this.cardsSignal();
     const theme = TC_CARD_THEMES.find((t) => t.id === draft.themeId) ?? TC_CARD_THEMES[0];
     this.cardsSignal.update((list) => {
       const updated = list.map((card) => {
@@ -291,7 +292,7 @@ export class TcService {
       this.selectedCard.set(updatedCard);
     }
 
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       name: draft.name,
       bank: draft.bank,
       last_digits: draft.lastDigits,
@@ -308,11 +309,15 @@ export class TcService {
       payload['description'] = draft.description;
     }
 
-    this.updateCardOnDb(id, payload);
+    void this.updateCardOnDb(id, payload, previousCards);
     this.toastService.success('Tarjeta actualizada');
   }
 
-  private async updateCardOnDb(id: string, payload: Record<string, any>): Promise<void> {
+  private async updateCardOnDb(
+    id: string,
+    payload: Record<string, unknown>,
+    previousCards?: TcCard[],
+  ): Promise<void> {
     try {
       const { error } = await this.supabase.client
         .from('tc_cards')
@@ -321,17 +326,36 @@ export class TcService {
 
       if (error) {
         console.error('Error actualizando tarjeta en Supabase:', error.message);
+        if (previousCards) {
+          this.cardsSignal.set(previousCards);
+          this.saveCardsToStorage(previousCards);
+          if (this.selectedCard()?.id === id) {
+            this.selectedCard.set(previousCards.find((c) => c.id === id) ?? null);
+          }
+        }
+        this.error.set(error.message);
         this.toastService.error(`Error actualizando tarjeta en base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al actualizar tarjeta en Supabase:', err);
-      this.toastService.error('Error de conexión al actualizar tarjeta en base de datos');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      if (previousCards) {
+        this.cardsSignal.set(previousCards);
+        this.saveCardsToStorage(previousCards);
+        if (this.selectedCard()?.id === id) {
+          this.selectedCard.set(previousCards.find((c) => c.id === id) ?? null);
+        }
+      }
+      this.error.set(errorMessage);
+      this.toastService.error(`Error actualizando tarjeta en base de datos: ${errorMessage}`);
     }
   }
 
   deleteCard(id: string): void {
     this.lastLocalMutationTime = Date.now();
-    const card = this.cardsSignal().find((c) => c.id === id);
+    const previousCards = this.cardsSignal();
+    const previousSelected = this.selectedCard();
+    const card = previousCards.find((c) => c.id === id);
     if (!card) return;
 
     this.markCardAsDeleted(id);
@@ -342,15 +366,19 @@ export class TcService {
       return updated;
     });
 
-    if (this.selectedCard()?.id === id) {
+    if (previousSelected?.id === id) {
       this.selectedCard.set(null);
     }
 
-    this.deleteCardFromDb(id);
+    void this.deleteCardFromDb(id, previousCards, previousSelected);
     this.toastService.success(`Tarjeta "${card.name}" eliminada`);
   }
 
-  private async deleteCardFromDb(id: string): Promise<void> {
+  private async deleteCardFromDb(
+    id: string,
+    previousCards?: TcCard[],
+    previousSelected?: TcCard | null,
+  ): Promise<void> {
     try {
       const { error } = await this.supabase.client
         .from('tc_cards')
@@ -359,11 +387,30 @@ export class TcService {
 
       if (error) {
         console.error('Error eliminando tarjeta en Supabase:', error.message);
+        this.unmarkCardAsDeleted(id);
+        if (previousCards) {
+          this.cardsSignal.set(previousCards);
+          this.saveCardsToStorage(previousCards);
+        }
+        if (previousSelected !== undefined) {
+          this.selectedCard.set(previousSelected);
+        }
+        this.error.set(error.message);
         this.toastService.error(`Error eliminando tarjeta en base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al eliminar tarjeta en Supabase:', err);
-      this.toastService.error('Error de conexión al eliminar tarjeta en base de datos');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.unmarkCardAsDeleted(id);
+      if (previousCards) {
+        this.cardsSignal.set(previousCards);
+        this.saveCardsToStorage(previousCards);
+      }
+      if (previousSelected !== undefined) {
+        this.selectedCard.set(previousSelected);
+      }
+      this.error.set(errorMessage);
+      this.toastService.error(`Error eliminando tarjeta en base de datos: ${errorMessage}`);
     }
   }
 
@@ -801,8 +848,8 @@ export class TcService {
       }
 
       if (data) {
-        const mapped: TcExpense[] = data.map((item: any) => {
-          const rawDesc = String(item.description || '');
+        const mapped: TcExpense[] = data.map((item: Record<string, unknown>) => {
+          const rawDesc = String(item['description'] || '');
           const match = rawDesc.match(CARD_TAG_REGEX);
           let cardId = 'tc-compartida';
           let cleanDesc = rawDesc;
@@ -812,17 +859,17 @@ export class TcService {
           }
 
           return {
-            id: String(item.id),
-            date: String(item.date),
-            person: item.person as ExpensePerson,
+            id: String(item['id']),
+            date: String(item['date']),
+            person: item['person'] as ExpensePerson,
             description: cleanDesc,
-            amount: Number(item.amount),
-            category: item.category ? String(item.category) : 'General',
+            amount: Number(item['amount']),
+            category: item['category'] ? String(item['category']) : 'General',
             cardId,
-            createdAt: item.created_at ? String(item.created_at) : undefined,
-            currency: (item.currency as 'COP' | 'USD') || 'COP',
-            amountUsd: item.amount_usd != null ? Number(item.amount_usd) : undefined,
-            exchangeRate: item.exchange_rate != null ? Number(item.exchange_rate) : undefined,
+            createdAt: item['created_at'] ? String(item['created_at']) : undefined,
+            currency: (item['currency'] as 'COP' | 'USD') || 'COP',
+            amountUsd: item['amount_usd'] != null ? Number(item['amount_usd']) : undefined,
+            exchangeRate: item['exchange_rate'] != null ? Number(item['exchange_rate']) : undefined,
           };
         });
 
@@ -830,9 +877,10 @@ export class TcService {
         this.saveToStorage(mapped);
         this.error.set(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error al cargar consumos de TC de Supabase:', err);
-      this.error.set(err?.message ?? 'Error inesperado de conexión');
+      const message = err instanceof Error ? err.message : 'Error inesperado de conexión';
+      this.error.set(message);
     } finally {
       this.loading.set(false);
     }
@@ -840,6 +888,7 @@ export class TcService {
 
   async addTcExpense(draft: TcExpenseDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.tcExpenses();
     const tempId = generateTcExpenseId();
     const cardId = draft.cardId || this.selectedCard()?.id || 'tc-compartida';
     const optimisticItem: TcExpense = { ...draft, cardId, id: tempId };
@@ -876,6 +925,8 @@ export class TcService {
 
       if (error) {
         console.error('Error insertando consumo TC en Supabase:', error);
+        this.tcExpenses.set(previous);
+        this.saveToStorage(previous);
         this.error.set(error.message);
         this.toastService.error(`Error guardando consumo TC en base de datos: ${error.message}`);
         return;
@@ -894,13 +945,20 @@ export class TcService {
       // La notificación general de uso de TC la despacha automáticamente el Database Webhook de Supabase.
       // Aquí evaluamos si se superó el tope semanal configurado:
       this.pushNotificationService.checkTcWeeklyBudgetAlert(draft, this.tcExpenses());
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al insertar consumo TC:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.tcExpenses.set(previous);
+      this.saveToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error guardando consumo TC en base de datos: ${errorMessage}`);
     }
   }
 
   async updateTcExpense(id: string, draft: TcExpenseDraft): Promise<void> {
-    const existing = this.tcExpenses().find((item) => item.id === id);
+    this.lastLocalMutationTime = Date.now();
+    const previous = this.tcExpenses();
+    const existing = previous.find((item) => item.id === id);
     const cardId = draft.cardId || existing?.cardId || this.selectedCard()?.id || 'tc-compartida';
 
     // Actualización optimista
@@ -932,19 +990,27 @@ export class TcService {
 
       if (error) {
         console.error('Error actualizando consumo TC en Supabase:', error);
+        this.tcExpenses.set(previous);
+        this.saveToStorage(previous);
         this.error.set(error.message);
         this.toastService.error(`Error actualizando consumo TC en base de datos: ${error.message}`);
         return;
       }
       this.toastService.success('Consumo de TC actualizado');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al actualizar consumo TC:', err);
-      this.toastService.error('Error de conexión al actualizar consumo TC');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.tcExpenses.set(previous);
+      this.saveToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error actualizando consumo TC en base de datos: ${errorMessage}`);
     }
   }
 
   async deleteTcExpense(id: string): Promise<void> {
-    const existing = this.tcExpenses().find((item) => item.id === id);
+    this.lastLocalMutationTime = Date.now();
+    const previous = this.tcExpenses();
+    const existing = previous.find((item) => item.id === id);
 
     // Actualización optimista
     this.tcExpenses.update((list) => {
@@ -961,6 +1027,9 @@ export class TcService {
         amount: existing.amount,
         category: existing.category,
         cardId: existing.cardId,
+        currency: existing.currency || 'COP',
+        amountUsd: existing.amountUsd,
+        exchangeRate: existing.exchangeRate,
       };
       this.toastService.success('Consumo de TC eliminado', {
         label: 'Deshacer',
@@ -978,12 +1047,18 @@ export class TcService {
 
       if (error) {
         console.error('Error eliminando consumo TC en Supabase:', error);
+        this.tcExpenses.set(previous);
+        this.saveToStorage(previous);
         this.error.set(error.message);
         this.toastService.error(`Error eliminando consumo TC en base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red al eliminar consumo TC:', err);
-      this.toastService.error('Error de conexión al eliminar consumo TC');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.tcExpenses.set(previous);
+      this.saveToStorage(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error eliminando consumo TC en base de datos: ${errorMessage}`);
     }
   }
 
@@ -1063,26 +1138,30 @@ export class TcService {
   }
 
   private setupRealtime(): void {
-    const proc = (globalThis as any).process;
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
       return;
     }
 
+    if (this.tcExpensesChannel || this.tcCardsChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.tcExpensesChannel = this.supabase.client
         .channel('public:tc_expenses')
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'tc_expenses' },
-          (payload: any) => {
+          (payload: { eventType?: string; new?: Record<string, unknown>; old?: Record<string, unknown> }) => {
             if (Date.now() - this.lastLocalMutationTime < 2500) {
               return;
             }
             this.loadTcExpenses();
             if (payload?.eventType === 'INSERT' && payload?.new) {
-              this.pushNotificationService.notifyIncomingTcExpense(payload.new);
+              this.pushNotificationService.notifyIncomingTcExpense(payload.new as Parameters<PushNotificationService['notifyIncomingTcExpense']>[0]);
             } else if (payload?.eventType === 'DELETE' && payload?.old) {
-              this.pushNotificationService.notifyIncomingTcExpenseDeleted(payload.old);
+              this.pushNotificationService.notifyIncomingTcExpenseDeleted(payload.old as Parameters<PushNotificationService['notifyIncomingTcExpenseDeleted']>[0]);
             }
           },
         )
@@ -1092,7 +1171,7 @@ export class TcService {
     }
 
     try {
-      this.supabase.client
+      this.tcCardsChannel = this.supabase.client
         .channel('public:tc_cards')
         .on(
           'postgres_changes',
@@ -1108,5 +1187,16 @@ export class TcService {
     } catch (err) {
       console.warn('Realtime subscription no disponible para tc_cards:', err);
     }
+
+    this.destroyRef.onDestroy(() => {
+      if (this.tcExpensesChannel) {
+        void this.supabase.client.removeChannel(this.tcExpensesChannel);
+        this.tcExpensesChannel = null;
+      }
+      if (this.tcCardsChannel) {
+        void this.supabase.client.removeChannel(this.tcCardsChannel);
+        this.tcCardsChannel = null;
+      }
+    });
   }
 }

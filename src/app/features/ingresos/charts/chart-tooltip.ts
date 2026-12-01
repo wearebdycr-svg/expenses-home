@@ -1,4 +1,4 @@
-import type { Chart, TooltipModel } from 'chart.js';
+import type { Chart, ChartType, TooltipModel } from 'chart.js';
 import { escapeHtml } from '../../../shared/utils/security.util';
 
 export interface TooltipRow {
@@ -17,8 +17,10 @@ export interface TooltipContent {
  * Builds a Chart.js `plugins.tooltip.external` callback that renders a plain
  * HTML tooltip card matching the design in HU03-Gastos-3.png and HU02.
  */
-export function externalTooltipHandler(buildContent: (tooltip: TooltipModel<any>) => TooltipContent) {
-  return (context: { chart: Chart; tooltip: TooltipModel<any> }): void => {
+export function externalTooltipHandler<TType extends ChartType = ChartType>(
+  buildContent: (tooltip: TooltipModel<TType>) => TooltipContent,
+) {
+  return (context: { chart: Chart; tooltip: TooltipModel<TType> }): void => {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) {

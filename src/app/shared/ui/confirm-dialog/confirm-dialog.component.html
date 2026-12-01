@@ -1,0 +1,55 @@
+@if (dialogService.state().isOpen) {
+  <div
+    class="confirm-backdrop"
+    tabindex="-1"
+    (click)="onBackdropClick()"
+    (keydown.escape)="onBackdropClick()"
+  >
+    <div
+      class="confirm-panel"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-message"
+      (click)="$event.stopPropagation()"
+      (keydown)="$event.stopPropagation()"
+    >
+      <div class="confirm-header">
+        <h3 id="confirm-dialog-title" class="confirm-title">
+          {{ dialogService.state().options.title || 'Confirmar acción' }}
+        </h3>
+        <button
+          type="button"
+          class="confirm-close"
+          (click)="dialogService.handleCancel()"
+          aria-label="Cerrar diálogo"
+        >
+          <app-icon name="x" [size]="18" />
+        </button>
+      </div>
+
+      <p id="confirm-dialog-message" class="confirm-message">
+        {{ dialogService.state().options.message }}
+      </p>
+
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="confirm-btn confirm-btn-cancel"
+          (click)="dialogService.handleCancel()"
+        >
+          {{ dialogService.state().options.cancelText || 'Cancelar' }}
+        </button>
+        <button
+          type="button"
+          class="confirm-btn"
+          [class.confirm-btn-danger]="dialogService.state().options.confirmVariant === 'danger'"
+          [class.confirm-btn-primary]="dialogService.state().options.confirmVariant !== 'danger'"
+          (click)="dialogService.handleConfirm()"
+        >
+          {{ dialogService.state().options.confirmText || 'Confirmar' }}
+        </button>
+      </div>
+    </div>
+  </div>
+}

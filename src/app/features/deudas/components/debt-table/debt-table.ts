@@ -7,6 +7,7 @@ import {
 import { CommonModule, DecimalPipe } from '@angular/common';
 import { Badge } from '../../../../shared/ui/badge/badge';
 import { Icon } from '../../../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import {
   EXPENSE_PERSON_COLORS,
 } from '../../../gastos/data/expense.model';
@@ -27,6 +28,7 @@ import { DebtsService } from '../../data/debts.service';
 })
 export class DebtTable {
   private readonly debtsService = inject(DebtsService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   readonly debts = this.debtsService.filteredDebts;
   readonly personColors = EXPENSE_PERSON_COLORS;
@@ -49,8 +51,13 @@ export class DebtTable {
     this.edit.emit(debt);
   }
 
-  protected onDelete(debt: Debt): void {
-    const confirmed = window.confirm(`¿Estás seguro de eliminar el crédito "${debt.name}"?`);
+  protected async onDelete(debt: Debt): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar crédito',
+      message: `¿Estás seguro de eliminar el crédito "${debt.name}"?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
     if (confirmed) {
       this.delete.emit(debt);
     }

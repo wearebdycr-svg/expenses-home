@@ -42,7 +42,7 @@ export class DailyReminderService {
 
   readonly showBanner = signal<boolean>(false);
 
-  private intervalId: any = null;
+  private intervalId: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
     this.init();

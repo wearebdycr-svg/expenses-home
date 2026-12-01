@@ -91,7 +91,7 @@ export class ResumenLineChart {
     },
   };
 
-  private customTooltipHandler(context: { chart: any; tooltip: TooltipModel<'line'> }): void {
+  private customTooltipHandler(context: { chart: { canvas: HTMLCanvasElement }; tooltip: TooltipModel<'line'> }): void {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) return;

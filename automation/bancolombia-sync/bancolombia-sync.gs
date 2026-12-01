@@ -28,22 +28,18 @@
 // 1. CONFIGURACIÓN PERSONALIZADA
 // ==============================================================================
 const CONFIG = {
-  // URL de tu proyecto de Supabase (configurar en Propiedades de la secuencia de comandos: SUPABASE_URL)
-  SUPABASE_URL: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('SUPABASE_URL')) || '',
+  // URL base del backend serverless en Vercel (configurar en Script Properties: APP_BASE_URL)
+  APP_BASE_URL: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('APP_BASE_URL')) || '',
 
-  // Service Role Key de Supabase para escribir registros tras endurecer RLS (clave en Script Properties: SUPABASE_SERVICE_ROLE_KEY)
-  // IMPORTANTE: Nunca expongas esta llave en repositorios públicos ni código cliente.
-  SUPABASE_SERVICE_ROLE_KEY: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('SUPABASE_SERVICE_ROLE_KEY')) || '',
+  // Secreto compartido para autenticar /api/bancolombia-sync en Vercel (clave en Script Properties: BANCOLOMBIA_SYNC_SECRET)
+  BANCOLOMBIA_SYNC_SECRET: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('BANCOLOMBIA_SYNC_SECRET')) || '',
 
   // Secreto compartido para autenticar /api/notify y /api/cron-reminder en Vercel (claves en Script Properties: NOTIFY_SECRET / CRON_SECRET)
   NOTIFY_SECRET: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('NOTIFY_SECRET')) || '',
   CRON_SECRET: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('CRON_SECRET')) || '',
 
-  // URL base de la aplicación en Vercel para despachar notificaciones push a los móviles
-  APP_BASE_URL: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('APP_BASE_URL')) || 'https://finanzas-hogar-control-familiar.vercel.app',
-
-  // Persona a la que pertenece esta cuenta de Gmail ('Charlie' o 'Benny')
-  PERSON: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('PERSON')) || 'Charlie',
+  // Persona a la que pertenece esta cuenta de Gmail ('Charlie' o 'Benny', en Script Properties: PERSON)
+  PERSON: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('PERSON')) || '',
 
   // Últimos 4 dígitos de la(s) Tarjeta(s) de Crédito Compartida(s) (ej: Script Property SHARED_TC_DIGITS="1234,5678")
   // Si la compra coincide con estos dígitos, se envía a 'tc_expenses'
@@ -481,42 +477,17 @@ function guessCategory(description, isSharedTC) {
 }
 
 /**
- * Guarda el registro en la tabla correspondiente de Supabase (expenses, tc_expenses o incomes)
+ * Envía el registro al endpoint seguro /api/bancolombia-sync de Vercel,
+ * evitando exponer SUPABASE_SERVICE_ROLE_KEY en Google Apps Script.
  */
 function saveRecordToSupabase(record) {
-  if (!CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_SERVICE_ROLE_KEY) {
-    throw new Error('Falta configurar SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en Propiedades del Script.');
+  if (!CONFIG.APP_BASE_URL || !CONFIG.BANCOLOMBIA_SYNC_SECRET) {
+    throw new Error('Falta configurar APP_BASE_URL o BANCOLOMBIA_SYNC_SECRET en Propiedades del Script.');
   }
 
-  // 1. Verificación anti-duplicados en Supabase (idempotencia)
-  const checkUrl = `${CONFIG.SUPABASE_URL}/rest/v1/${record.targetTable}?date=eq.${record.date}&person=eq.${record.person}&amount=eq.${record.amount}&select=id`;
-  const checkOptions = {
-    method: 'get',
-    headers: {
-      apikey: CONFIG.SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${CONFIG.SUPABASE_SERVICE_ROLE_KEY}`,
-    },
-    muteHttpExceptions: true,
-  };
-
-  try {
-    const checkResp = UrlFetchApp.fetch(checkUrl, checkOptions);
-    if (checkResp.getResponseCode() === 200) {
-      const existing = JSON.parse(checkResp.getContentText());
-      if (existing && existing.length > 0) {
-        Logger.log(`⚠️ Registro ya existe en Supabase [${record.targetTable}] ($${record.amount} del ${record.date}). Omitiendo inserción para evitar duplicado.`);
-        return false;
-      }
-    }
-  } catch (e) {
-    Logger.log(`Advertencia comprobando duplicados: ${e.message}`);
-  }
-
-  const url = `${CONFIG.SUPABASE_URL}/rest/v1/${record.targetTable}`;
-  
-  let payload;
+  let payloadRecord;
   if (record.targetTable === 'incomes') {
-    payload = {
+    payloadRecord = {
       date: record.date,
       person: record.person,
       source: record.source,
@@ -524,8 +495,7 @@ function saveRecordToSupabase(record) {
       amount: record.amount,
     };
   } else {
-    // 'expenses' o 'tc_expenses'
-    payload = {
+    payloadRecord = {
       date: record.date,
       person: record.person,
       category: record.category,
@@ -534,27 +504,35 @@ function saveRecordToSupabase(record) {
     };
   }
 
+  const syncUrl = `${CONFIG.APP_BASE_URL.replace(/\/$/, '')}/api/bancolombia-sync`;
   const options = {
     method: 'post',
     contentType: 'application/json',
     headers: {
-      apikey: CONFIG.SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${CONFIG.SUPABASE_SERVICE_ROLE_KEY}`,
-      Prefer: 'return=representation',
+      Authorization: `Bearer ${CONFIG.BANCOLOMBIA_SYNC_SECRET}`,
     },
-    payload: JSON.stringify(payload),
+    payload: JSON.stringify({
+      targetTable: record.targetTable,
+      record: payloadRecord,
+    }),
     muteHttpExceptions: true,
   };
 
-  const response = UrlFetchApp.fetch(url, options);
+  const response = UrlFetchApp.fetch(syncUrl, options);
   const code = response.getResponseCode();
+  const bodyText = response.getContentText();
 
   if (code >= 200 && code < 300) {
-    Logger.log(`✅ Guardado con éxito en Supabase [${record.targetTable}]: ${response.getContentText()}`);
+    const parsed = JSON.parse(bodyText);
+    if (parsed.duplicate) {
+      Logger.log(`⚠️ Registro ya existe en servidor [${record.targetTable}] ($${record.amount} del ${record.date}). Omitiendo.`);
+      return false;
+    }
+    Logger.log(`✅ Guardado con éxito vía /api/bancolombia-sync [${record.targetTable}]: ${bodyText}`);
     return true;
-  } else {
-    throw new Error(`Error Supabase HTTP ${code}: ${response.getContentText()}`);
   }
+
+  throw new Error(`Error /api/bancolombia-sync HTTP ${code}: ${bodyText}`);
 }
 
 /**

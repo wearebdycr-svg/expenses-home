@@ -330,4 +330,154 @@ describe('ProjectsService - Módulo Proyectos & Eventos', () => {
     expect(allExpenses[0].description).toBe('Hotel Paseo San Juan');
     expect(allExpenses[0].source).toBe('tc');
   });
+
+  describe('Rollback optimista ante fallos de Supabase (REQ-UX-01)', () => {
+    it('revierte addProject, updateProject y deleteProject cuando Supabase retorna error', async () => {
+      const supabase = TestBed.inject((await import('../../../core/services/supabase.service')).SupabaseService);
+      const toast = TestBed.inject((await import('../../../core/services/toast.service')).ToastService);
+      const toastErrorSpy = vi.spyOn(toast, 'error');
+
+      const initialProject = await service.addProject({
+        name: 'Proyecto Base',
+        budgetAmount: 1_000_000,
+        person: 'Compartido',
+        icon: '✈️',
+        color: '#3B82F6',
+        status: 'activo',
+      });
+      expect(service.projects().length).toBe(1);
+
+      const originalClient = supabase.client;
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({
+            select: () => ({
+              single: async () => ({ data: null, error: { message: 'Insert project error' } }),
+            }),
+          }),
+          update: () => ({
+            eq: async () => ({ error: { message: 'Update project error' } }),
+          }),
+          delete: () => ({
+            eq: async () => ({ error: { message: 'Delete project error' } }),
+          }),
+        }),
+      };
+
+      try {
+        // 1. Fallo en addProject
+        await service.addProject({
+          name: 'Proyecto Fallido',
+          budgetAmount: 500_000,
+          person: 'Charlie',
+          icon: '🎉',
+          color: '#10B981',
+          status: 'activo',
+        });
+        expect(service.projects().length).toBe(1);
+        expect(service.projects()[0].name).toBe('Proyecto Base');
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Insert project error'));
+
+        // 2. Fallo en updateProject
+        await service.updateProject(initialProject.id, {
+          name: 'Proyecto Editado Fallido',
+          budgetAmount: 2_000_000,
+          person: 'Compartido',
+          icon: '✈️',
+          color: '#3B82F6',
+          status: 'activo',
+        });
+        expect(service.projects()[0].name).toBe('Proyecto Base');
+        expect(service.projects()[0].budgetAmount).toBe(1_000_000);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Update project error'));
+
+        // 3. Fallo en deleteProject
+        await service.deleteProject(initialProject.id);
+        expect(service.projects().length).toBe(1);
+        expect(service.projects()[0].id).toBe(initialProject.id);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Delete project error'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+
+    it('revierte addProjectExpense, updateProjectExpense y deleteProjectExpense cuando Supabase falla o lanza excepción', async () => {
+      const supabase = TestBed.inject((await import('../../../core/services/supabase.service')).SupabaseService);
+      const toast = TestBed.inject((await import('../../../core/services/toast.service')).ToastService);
+      const toastErrorSpy = vi.spyOn(toast, 'error');
+
+      const project = await service.addProject({
+        name: 'Viaje Test',
+        budgetAmount: 2_000_000,
+        person: 'Compartido',
+        icon: '✈️',
+        color: '#3B82F6',
+        status: 'activo',
+      });
+
+      const initialExp = await service.addProjectExpense({
+        projectId: project.id,
+        date: '2026-11-10',
+        description: 'Tiquetes',
+        amount: 400_000,
+        person: 'Charlie',
+        category: 'Viajes',
+      });
+      expect(service.projectExpenses().length).toBe(1);
+
+      const originalClient = supabase.client;
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({
+            select: () => ({
+              single: async () => {
+                throw new Error('Network down');
+              },
+            }),
+          }),
+          update: () => ({
+            eq: async () => ({ error: { message: 'Update expense RLS error' } }),
+          }),
+          delete: () => ({
+            eq: async () => ({ error: { message: 'Delete expense RLS error' } }),
+          }),
+        }),
+      };
+
+      try {
+        // 1. Excepción en addProjectExpense
+        await service.addProjectExpense({
+          projectId: project.id,
+          date: '2026-11-11',
+          description: 'Hotel Fallido',
+          amount: 300_000,
+          person: 'Benny',
+          category: 'Hospedaje',
+        });
+        expect(service.projectExpenses().length).toBe(1);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Network down'));
+
+        // 2. Error en updateProjectExpense
+        await service.updateProjectExpense(initialExp.id, {
+          projectId: project.id,
+          date: '2026-11-10',
+          description: 'Tiquetes Editados',
+          amount: 999_000,
+          person: 'Charlie',
+          category: 'Viajes',
+        });
+        expect(service.projectExpenses()[0].description).toBe('Tiquetes');
+        expect(service.projectExpenses()[0].amount).toBe(400_000);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Update expense RLS error'));
+
+        // 3. Error en deleteProjectExpense
+        await service.deleteProjectExpense(initialExp.id);
+        expect(service.projectExpenses().length).toBe(1);
+        expect(service.projectExpenses()[0].id).toBe(initialExp.id);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Delete expense RLS error'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+  });
 });

@@ -38,6 +38,25 @@
       </div>
     }
 
+    @if (biometricAuth.canUseBiometric() && !isSignUpMode()) {
+      <button
+        type="button"
+        class="biometric-login-btn"
+        [disabled]="isLoading() || supabaseAuth.isLockedOut()"
+        (click)="onBiometricLogin()"
+      >
+        <app-icon name="fingerprint" [size]="26" />
+        <div class="biometric-btn-text">
+          <span class="bio-main">Ingresar con Huella</span>
+          <span class="bio-sub">Acceso rápido cifrado en este dispositivo</span>
+        </div>
+      </button>
+
+      <div class="divider">
+        <span>o usa tu contraseña</span>
+      </div>
+    }
+
     <form class="auth-form" (ngSubmit)="onSubmit()">
       <div class="form-group">
         <label for="auth-email">Correo electrónico</label>
@@ -80,6 +99,18 @@
         </div>
       </div>
 
+      @if (biometricAuth.isAvailable() && !isSignUpMode()) {
+        <label class="biometric-opt-in">
+          <input
+            type="checkbox"
+            name="enableBiometric"
+            [ngModel]="enableBiometric()"
+            (ngModelChange)="enableBiometric.set($event)"
+          />
+          <span>Recordar acceso con huella en este dispositivo</span>
+        </label>
+      }
+
       <button
         type="submit"
         class="submit-btn"
@@ -103,6 +134,11 @@
             : '¿Primera vez? Registra tu cuenta'
         }}
       </button>
+      @if (biometricAuth.canUseBiometric() && !isSignUpMode()) {
+        <button type="button" class="forget-biometric-btn" (click)="onForgetBiometric()">
+          Olvidar huella guardada
+        </button>
+      }
     </div>
   </div>
 </div>

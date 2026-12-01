@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Icon } from '../../../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import type { TcCard, TcCardMetrics } from '../../data/tc-card.model';
 import { TcService } from '../../data/tc.service';
 import { formatCOP } from '../../data/tc.model';
@@ -15,6 +16,7 @@ import { formatCOP } from '../../data/tc.model';
 })
 export class TcCardsGrid {
   protected readonly tcService = inject(TcService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   createCard = output<void>();
   editCard = output<TcCard>();
@@ -43,9 +45,15 @@ export class TcCardsGrid {
     this.editCard.emit(card);
   }
 
-  protected onDelete(event: Event, card: TcCard): void {
+  protected async onDelete(event: Event, card: TcCard): Promise<void> {
     event.stopPropagation();
-    if (confirm(`¿Estás seguro de que deseas eliminar la tarjeta "${card.name}"? Los consumos previos seguirán en la base de datos.`)) {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar tarjeta',
+      message: `¿Estás seguro de que deseas eliminar la tarjeta "${card.name}"? Los consumos previos seguirán en la base de datos.`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
       this.tcService.deleteCard(card.id);
     }
   }

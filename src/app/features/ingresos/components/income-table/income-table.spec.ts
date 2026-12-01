@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { IncomesService } from '../../data/incomes.service';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import { IncomeTable } from './income-table';
 
 describe('IncomeTable', () => {
@@ -80,8 +81,8 @@ describe('IncomeTable', () => {
     expect(spy).toHaveBeenCalledWith(service.filteredIncomes()[0]);
   });
 
-  it('deletes the income when the user confirms', () => {
-    service.addIncome({
+  it('deletes the income when the user confirms', async () => {
+    await service.addIncome({
       date: '2026-03-01',
       person: 'Benny',
       source: 'Salario',
@@ -90,13 +91,16 @@ describe('IncomeTable', () => {
     });
     fixture.detectChanges();
 
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmDialog = TestBed.inject(ConfirmDialogService);
+    vi.spyOn(confirmDialog, 'confirm').mockResolvedValue(true);
     fixture.nativeElement.querySelector('.icon-btn--delete').click();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(service.filteredIncomes().length).toBe(0);
   });
 
-  it('keeps the income when the user cancels the confirmation', () => {
-    service.addIncome({
+  it('keeps the income when the user cancels the confirmation', async () => {
+    await service.addIncome({
       date: '2026-03-01',
       person: 'Benny',
       source: 'Salario',
@@ -105,8 +109,11 @@ describe('IncomeTable', () => {
     });
     fixture.detectChanges();
 
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const confirmDialog = TestBed.inject(ConfirmDialogService);
+    vi.spyOn(confirmDialog, 'confirm').mockResolvedValue(false);
     fixture.nativeElement.querySelector('.icon-btn--delete').click();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(service.filteredIncomes().length).toBe(1);
   });
 });

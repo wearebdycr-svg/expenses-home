@@ -60,7 +60,7 @@ export class CategoriaDonutChart {
     },
   };
 
-  private customTooltipHandler(context: { chart: any; tooltip: TooltipModel<'doughnut'> }): void {
+  private customTooltipHandler(context: { chart: { canvas: HTMLCanvasElement }; tooltip: TooltipModel<'doughnut'> }): void {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) return;

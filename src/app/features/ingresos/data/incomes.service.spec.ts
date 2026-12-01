@@ -1,4 +1,7 @@
 import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { SupabaseService } from '../../../core/services/supabase.service';
+import { ToastService } from '../../../core/services/toast.service';
 import { IncomesService } from './incomes.service';
 
 describe('IncomesService', () => {
@@ -136,6 +139,159 @@ describe('IncomesService', () => {
 
       service.deleteIncome(created.id);
       expect(service.filteredIncomes().length).toBe(0);
+    });
+  });
+
+  describe('optimistic rollback and immutable ID reconciliation (REQ-UX-01)', () => {
+    it('reconciles tempId immutably when addIncome succeeds', async () => {
+      const supabase = TestBed.inject(SupabaseService);
+      const originalClient = supabase.client;
+      let capturedOptimisticRef: unknown = null;
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({
+            select: () => ({
+              single: () => {
+                capturedOptimisticRef = service.allIncomes()[0];
+                return Promise.resolve({ data: { id: 'db-inc-777' }, error: null });
+              },
+            }),
+          }),
+        }),
+      };
+
+      try {
+        await service.addIncome({
+          date: '2026-07-15',
+          person: 'Benny',
+          source: 'Salario',
+          description: 'Salario quincena',
+          amount: 2_500_000,
+        });
+
+        expect(service.allIncomes().length).toBe(1);
+        expect(service.allIncomes()[0].id).toBe('db-inc-777');
+        expect(service.allIncomes()[0]).not.toBe(capturedOptimisticRef);
+        expect((capturedOptimisticRef as { id: string }).id).not.toBe('db-inc-777');
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+
+    it('rolls back addIncome and calls toastService.error on Supabase error or network rejection', async () => {
+      const supabase = TestBed.inject(SupabaseService);
+      const toastService = TestBed.inject(ToastService);
+      const errorToastSpy = vi.spyOn(toastService, 'error');
+      const originalClient = supabase.client;
+
+      const singleSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'Database error' } })
+        .mockRejectedValueOnce(new Error('Network error'));
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({
+            select: () => ({
+              single: singleSpy,
+            }),
+          }),
+        }),
+      };
+
+      try {
+        await service.addIncome({
+          date: '2026-07-15',
+          person: 'Benny',
+          source: 'Salario',
+          description: 'Fallo DB',
+          amount: 1_500_000,
+        });
+
+        expect(service.allIncomes().length).toBe(0);
+        expect(service.error()).toBe('Database error');
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Database error'));
+
+        await service.addIncome({
+          date: '2026-07-16',
+          person: 'Charlie',
+          source: 'Bono',
+          description: 'Fallo Red',
+          amount: 900_000,
+        });
+
+        expect(service.allIncomes().length).toBe(0);
+        expect(service.error()).toBe('Network error');
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network error'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+
+    it('rolls back updateIncome and deleteIncome on Supabase error or network rejection', async () => {
+      await service.addIncome({
+        date: '2026-07-20',
+        person: 'Benny',
+        source: 'Salario',
+        description: 'Ingreso base',
+        amount: 3_000_000,
+      });
+      const existing = service.allIncomes()[0];
+
+      const supabase = TestBed.inject(SupabaseService);
+      const toastService = TestBed.inject(ToastService);
+      const errorToastSpy = vi.spyOn(toastService, 'error');
+      const originalClient = supabase.client;
+
+      const updateEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'RLS update error' } })
+        .mockRejectedValueOnce(new Error('Network update error'));
+
+      const deleteEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'RLS delete error' } })
+        .mockRejectedValueOnce(new Error('Network delete error'));
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          update: () => ({ eq: updateEqSpy }),
+          delete: () => ({ eq: deleteEqSpy }),
+        }),
+      };
+
+      try {
+        await service.updateIncome(existing.id, {
+          ...existing,
+          description: 'Modificado fallido 1',
+          amount: 4_000_000,
+        });
+        expect(service.allIncomes()[0].description).toBe('Ingreso base');
+        expect(service.allIncomes()[0].amount).toBe(3_000_000);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('RLS update error'));
+
+        await service.updateIncome(existing.id, {
+          ...existing,
+          description: 'Modificado fallido 2',
+          amount: 5_000_000,
+        });
+        expect(service.allIncomes()[0].description).toBe('Ingreso base');
+        expect(service.allIncomes()[0].amount).toBe(3_000_000);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network update error'));
+
+        await service.deleteIncome(existing.id);
+        expect(service.allIncomes().length).toBe(1);
+        expect(service.allIncomes()[0].id).toBe(existing.id);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('RLS delete error'));
+
+        await service.deleteIncome(existing.id);
+        expect(service.allIncomes().length).toBe(1);
+        expect(service.allIncomes()[0].id).toBe(existing.id);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Network delete error'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
     });
   });
 });

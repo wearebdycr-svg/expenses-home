@@ -1,4 +1,7 @@
 import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { SupabaseService } from '../../../core/services/supabase.service';
+import { ToastService } from '../../../core/services/toast.service';
 import { DebtsService } from './debts.service';
 import { ExpensesService } from '../../gastos/data/expenses.service';
 import {
@@ -474,5 +477,132 @@ describe('DebtsService', () => {
     const afterAmort = calculateAmortization(afterLive);
     expect(afterAmort.paidMonths).toBe(1);
     expect(afterAmort.remainingMonths).toBe(11);
+  });
+
+  describe('optimistic rollback and localStorage restoration (REQ-UX-01)', () => {
+    it('rolls back addDebt, updateDebt, deleteDebt and addPrepayment on Supabase error or network rejection', async () => {
+      await service.addDebt({
+        name: 'Crédito Base',
+        person: 'Benny',
+        startDate: '2026-09-01',
+        originalAmount: 5_000_000,
+        currentBalance: 4_000_000,
+        monthlyPayment: 400_000,
+        annualInterestRate: 12.0,
+      });
+
+      const baseDebt = service.debts()[0];
+      expect(service.debts().length).toBe(1);
+
+      const supabase = TestBed.inject(SupabaseService);
+      const toastService = TestBed.inject(ToastService);
+      const errorToastSpy = vi.spyOn(toastService, 'error');
+      const originalClient = supabase.client;
+
+      const singleSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'Debt insert error' } })
+        .mockRejectedValueOnce(new Error('Debt insert network error'));
+
+      const updateEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'Debt update error' } })
+        .mockRejectedValueOnce(new Error('Debt update network error'));
+
+      const deleteEqSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ data: null, error: { message: 'Debt delete error' } })
+        .mockRejectedValueOnce(new Error('Debt delete network error'));
+
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({ select: () => ({ single: singleSpy }) }),
+          update: () => ({ eq: updateEqSpy }),
+          delete: () => ({ eq: deleteEqSpy }),
+        }),
+      };
+
+      try {
+        // 1. addDebt error & network error
+        await service.addDebt({
+          name: 'Crédito Fallido DB',
+          person: 'Charlie',
+          startDate: '2026-09-01',
+          originalAmount: 2_000_000,
+          currentBalance: 2_000_000,
+          monthlyPayment: 200_000,
+          annualInterestRate: 10.0,
+        });
+        expect(service.debts().length).toBe(1);
+        expect(JSON.parse(localStorage.getItem('expenses_home_debts_v2') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Debt insert error'));
+
+        await service.addDebt({
+          name: 'Crédito Fallido Red',
+          person: 'Charlie',
+          startDate: '2026-09-01',
+          originalAmount: 2_000_000,
+          currentBalance: 2_000_000,
+          monthlyPayment: 200_000,
+          annualInterestRate: 10.0,
+        });
+        expect(service.debts().length).toBe(1);
+        expect(JSON.parse(localStorage.getItem('expenses_home_debts_v2') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Debt insert network error'),
+        );
+
+        // 2. updateDebt error & network error
+        await service.updateDebt(baseDebt.id, {
+          ...baseDebt,
+          name: 'Nombre Fallido 1',
+          currentBalance: 1_000_000,
+        });
+        expect(service.debts()[0].name).toBe('Crédito Base');
+        expect(service.debts()[0].currentBalance).toBe(4_000_000);
+        expect(JSON.parse(localStorage.getItem('expenses_home_debts_v2') || '[]')[0].name).toBe(
+          'Crédito Base',
+        );
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Debt update error'));
+
+        await service.updateDebt(baseDebt.id, {
+          ...baseDebt,
+          name: 'Nombre Fallido 2',
+          currentBalance: 1_000_000,
+        });
+        expect(service.debts()[0].name).toBe('Crédito Base');
+        expect(errorToastSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Debt update network error'),
+        );
+
+        // 3. deleteDebt error & network error
+        await service.deleteDebt(baseDebt.id);
+        expect(service.debts().length).toBe(1);
+        expect(service.debts()[0].id).toBe(baseDebt.id);
+        expect(JSON.parse(localStorage.getItem('expenses_home_debts_v2') || '[]').length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Debt delete error'));
+
+        await service.deleteDebt(baseDebt.id);
+        expect(service.debts().length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Debt delete network error'),
+        );
+
+        // 4. addPrepayment rollback on error
+        const addExpSpy = vi
+          .spyOn(expensesService, 'addExpense')
+          .mockRejectedValueOnce(new Error('Prepayment failed'));
+        await service.addPrepayment({
+          debtId: baseDebt.id,
+          amount: 500_000,
+          date: '2026-09-30',
+        });
+        expect(service.debts().length).toBe(1);
+        expect(errorToastSpy).toHaveBeenCalledWith(expect.stringContaining('Prepayment failed'));
+        addExpSpy.mockRestore();
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
   });
 });

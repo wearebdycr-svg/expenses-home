@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import type { Expense } from '../../data/expense.model';
 import { ExpenseFormModal } from './expense-form-modal';
 import { DebtsService } from '../../../deudas/data/debts.service';
+import { ProjectsService } from '../../../proyectos/data/projects.service';
 import { TcService } from '../../../tc-compartida/data/tc.service';
 import { ExpensesService } from '../../data/expenses.service';
 
@@ -401,6 +402,113 @@ describe('ExpenseFormModal', () => {
         description: 'Abono extraordinario [Deuda: Hipoteca]',
       }),
     );
+  });
+
+  describe('Integridad de tags [Deuda: ...] y [Evento: ...] ante descripciones largas (REQ-VAL-01)', () => {
+    it('reserva la longitud del sufijo [Deuda: ...] antes de truncar para no superar 100 caracteres ni romper el tag', () => {
+      const debtsService = TestBed.inject(DebtsService);
+      debtsService.debts.set([
+        {
+          id: 'debt-vehiculo',
+          name: 'Crédito Vehículo',
+          person: 'Charlie',
+          startDate: '2026-01-01',
+          originalAmount: 40_000_000,
+          currentBalance: 25_000_000,
+          monthlyPayment: 900_000,
+          annualInterestRate: 11,
+          color: '#3b82f6',
+          status: 'activa',
+        },
+      ]);
+
+      const saveSpy = vi.fn();
+      component.save.subscribe(saveSpy);
+
+      const longDescription = 'Pago cuota extraordinaria correspondiente al mes actual con detalle extenso que excede el limite permitido';
+      component['person'].set('Charlie');
+      component['category'].set('Deudas');
+      component['description'].set(longDescription);
+      component['amount'].set('900000');
+      component['onPaymentDestinationChange']('deuda');
+      component['selectedDebtId'].set('debt-vehiculo');
+
+      component['onSubmit']();
+
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      const emitted = saveSpy.mock.calls[0][0];
+      expect(emitted.description.length).toBeLessThanOrEqual(100);
+      expect(emitted.description.endsWith(' [Deuda: Crédito Vehículo]')).toBe(true);
+    });
+
+    it('reserva la longitud del sufijo [Evento: ...] antes de truncar para no superar 100 caracteres ni romper el tag', () => {
+      const projectsService = TestBed.inject(ProjectsService);
+      projectsService['projectsSignal'].set([
+        {
+          id: 'proj-vacaciones',
+          name: 'Vacaciones Cartagena',
+          budgetAmount: 5_000_000,
+          currency: 'COP',
+          person: 'Compartido',
+          icon: '🏖️',
+          color: '#06b6d4',
+          status: 'activo',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ]);
+
+      const saveSpy = vi.fn();
+      component.save.subscribe(saveSpy);
+
+      const longDescription = 'Reserva de hotel y tiquetes aereos para toda la familia incluyendo alimentacion y traslados aeropuerto';
+      component['person'].set('Benny');
+      component['category'].set('Viajes');
+      component['description'].set(longDescription);
+      component['amount'].set('1200000');
+      component['onPaymentDestinationChange']('proyecto');
+      component['selectedProjectId'].set('proj-vacaciones');
+
+      component['onSubmit']();
+
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      const emitted = saveSpy.mock.calls[0][0];
+      expect(emitted.description.length).toBeLessThanOrEqual(100);
+      expect(emitted.description.endsWith(' [Evento: Vacaciones Cartagena]')).toBe(true);
+    });
+
+    it('no duplica el tag si la descripción ya contiene el nombre de la deuda y respeta el límite de 100 caracteres', () => {
+      const debtsService = TestBed.inject(DebtsService);
+      debtsService.debts.set([
+        {
+          id: 'debt-hipoteca',
+          name: 'Hipoteca',
+          person: 'Compartido',
+          startDate: '2026-01-01',
+          originalAmount: 50_000_000,
+          currentBalance: 30_000_000,
+          monthlyPayment: 500_000,
+          annualInterestRate: 8,
+          color: '#10b981',
+          status: 'activa',
+        },
+      ]);
+
+      const saveSpy = vi.fn();
+      component.save.subscribe(saveSpy);
+
+      component['person'].set('Charlie');
+      component['category'].set('Servicios públicos');
+      component['description'].set('Abono mensual a Hipoteca apartamento');
+      component['amount'].set('500000');
+      component['onPaymentDestinationChange']('deuda');
+      component['selectedDebtId'].set('debt-hipoteca');
+
+      component['onSubmit']();
+
+      const emitted = saveSpy.mock.calls[0][0];
+      expect(emitted.description).toBe('Abono mensual a Hipoteca apartamento');
+      expect(emitted.description).not.toContain('[Deuda:');
+    });
   });
 });
 

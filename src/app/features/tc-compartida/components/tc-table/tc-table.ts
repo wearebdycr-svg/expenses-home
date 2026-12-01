@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, inject, output } from '@angular/cor
 import { CommonModule } from '@angular/common';
 import { Badge } from '../../../../shared/ui/badge/badge';
 import { Icon } from '../../../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import { Select, type SelectOption } from '../../../../shared/ui/select/select';
 import { TcService } from '../../data/tc.service';
 import {
@@ -22,6 +23,7 @@ import {
 })
 export class TcTable {
   protected readonly tcService = inject(TcService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   edit = output<TcExpense>();
   delete = output<TcExpense>();
@@ -56,10 +58,13 @@ export class TcTable {
     this.edit.emit(expense);
   }
 
-  protected onDelete(expense: TcExpense): void {
-    const confirmed = window.confirm(
-      `¿Deseas eliminar el consumo "${expense.description}" por ${formatCOP(expense.amount)}?`,
-    );
+  protected async onDelete(expense: TcExpense): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar consumo',
+      message: `¿Deseas eliminar el consumo "${expense.description}" por ${formatCOP(expense.amount)}?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
     if (confirmed) {
       this.delete.emit(expense);
     }

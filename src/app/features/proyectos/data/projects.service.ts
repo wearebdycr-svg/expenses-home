@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { TrmService } from '../../../core/services/trm.service';
@@ -26,6 +26,9 @@ export class ProjectsService {
   private readonly trmService = inject(TrmService);
   private readonly tcService = inject(TcService);
   private readonly expensesService = inject(ExpensesService);
+  private readonly destroyRef = inject(DestroyRef);
+  private projectsChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
+  private projectExpensesChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   private readonly projectsSignal = signal<Project[]>(this.loadProjectsFromStorage());
   readonly projects = this.projectsSignal.asReadonly();
@@ -261,19 +264,19 @@ export class ProjectsService {
       }
 
       if (data) {
-        const mapped: Project[] = data.map((row: any) => ({
-          id: String(row.id),
-          name: String(row.name),
-          budgetAmount: Number(row.budget_amount ?? row.budgetAmount ?? 0),
-          currency: (row.currency as 'COP' | 'USD') || 'COP',
-          person: row.person as ExpensePerson,
-          icon: String(row.icon || '🎯'),
-          color: String(row.color || '#3B82F6'),
-          startDate: row.start_date || row.startDate || undefined,
-          endDate: row.end_date || row.endDate || undefined,
-          status: (row.status || 'activo') as ProjectStatus,
-          description: row.description ? String(row.description) : undefined,
-          createdAt: String(row.created_at || new Date().toISOString()),
+        const mapped: Project[] = data.map((row: Record<string, unknown>) => ({
+          id: String(row['id']),
+          name: String(row['name']),
+          budgetAmount: Number(row['budget_amount'] ?? row['budgetAmount'] ?? 0),
+          currency: (row['currency'] as 'COP' | 'USD') || 'COP',
+          person: row['person'] as ExpensePerson,
+          icon: String(row['icon'] || '🎯'),
+          color: String(row['color'] || '#3B82F6'),
+          startDate: (row['start_date'] || row['startDate'] || undefined) as string | undefined,
+          endDate: (row['end_date'] || row['endDate'] || undefined) as string | undefined,
+          status: (row['status'] || 'activo') as ProjectStatus,
+          description: row['description'] ? String(row['description']) : undefined,
+          createdAt: String(row['created_at'] || new Date().toISOString()),
         }));
 
         if (mapped.length > 0) {
@@ -291,7 +294,7 @@ export class ProjectsService {
           this.selectedProject.set(fresh);
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error de red al cargar proyectos:', err);
     } finally {
       this.loading.set(false);
@@ -300,6 +303,8 @@ export class ProjectsService {
 
   async addProject(draft: ProjectDraft): Promise<Project> {
     this.lastLocalMutationTime = Date.now();
+    const previousProjects = this.projectsSignal();
+    const previousSelected = this.selectedProject();
     const tempId = generateProjectId(draft.name);
     const newProject: Project = {
       ...draft,
@@ -314,7 +319,7 @@ export class ProjectsService {
       return updated;
     });
 
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       name: draft.name,
       budget_amount: draft.budgetAmount,
       currency: draft.currency || 'COP',
@@ -350,47 +355,59 @@ export class ProjectsService {
 
       if (error) {
         console.error('Error insertando proyecto en Supabase:', error.message);
-        this.toastService.show(`Error guardando proyecto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectsSignal.set(previousProjects);
+        this.saveProjectsToStorage(previousProjects);
+        this.selectedProject.set(previousSelected);
+        this.toastService.error(`Error guardando proyecto en base de datos: ${error.message}`);
         return newProject;
-      } else if (data) {
-        newProject.id = String(data.id);
-        // Reemplazar tempId con el id real de la BD
+      }
+
+      let finalProject = newProject;
+      if (data) {
+        const realId = String(data.id);
+        finalProject = { ...newProject, id: realId };
+        // Reemplazar tempId con el id real de la BD de forma inmutable
         this.projectsSignal.update((list) => {
-          const updated = list.map((p) =>
-            p.id === tempId ? { ...p, id: String(data.id) } : p,
-          );
+          const updated = list.map((p) => (p.id === tempId ? { ...p, id: realId } : p));
           this.saveProjectsToStorage(updated);
           return updated;
         });
 
         if (this.selectedProject()?.id === tempId) {
-          this.selectedProject.set({ ...newProject, id: String(data.id) });
+          this.selectedProject.set(finalProject);
         }
       }
-    } catch (err) {
-      console.error('Error de red al crear proyecto:', err);
-    }
 
-    this.toastService.show(`Proyecto "${newProject.name}" creado con éxito`, { type: 'success' });
-    return newProject;
+      this.toastService.show(`Proyecto "${finalProject.name}" creado con éxito`, { type: 'success' });
+      return finalProject;
+    } catch (err: unknown) {
+      console.error('Error de red al crear proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectsSignal.set(previousProjects);
+      this.saveProjectsToStorage(previousProjects);
+      this.selectedProject.set(previousSelected);
+      this.toastService.error(`Error guardando proyecto en base de datos: ${errorMessage}`);
+      return newProject;
+    }
   }
 
   async updateProject(id: string, draft: ProjectDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previousProjects = this.projectsSignal();
+    const previousSelected = this.selectedProject();
+
     this.projectsSignal.update((list) => {
-      const updated = list.map((p) =>
-        p.id === id ? { ...p, ...draft } : p,
-      );
+      const updated = list.map((p) => (p.id === id ? { ...p, ...draft } : p));
       this.saveProjectsToStorage(updated);
       return updated;
     });
 
-    if (this.selectedProject()?.id === id) {
+    if (previousSelected?.id === id) {
       const updatedProject = this.projectsSignal().find((p) => p.id === id) ?? null;
       this.selectedProject.set(updatedProject);
     }
 
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       name: draft.name,
       budget_amount: draft.budgetAmount,
       currency: draft.currency || 'COP',
@@ -423,15 +440,22 @@ export class ProjectsService {
 
       if (error) {
         console.error('Error actualizando proyecto en Supabase:', error.message);
-        this.toastService.show(`Error actualizando proyecto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectsSignal.set(previousProjects);
+        this.saveProjectsToStorage(previousProjects);
+        this.selectedProject.set(previousSelected);
+        this.toastService.error(`Error actualizando proyecto en base de datos: ${error.message}`);
         return;
       }
-    } catch (err) {
-      console.error('Error de red al actualizar proyecto:', err);
-      this.toastService.show('Error de conexión al actualizar proyecto', { type: 'error' });
-    }
 
-    this.toastService.show('Proyecto actualizado', { type: 'success' });
+      this.toastService.show('Proyecto actualizado', { type: 'success' });
+    } catch (err: unknown) {
+      console.error('Error de red al actualizar proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectsSignal.set(previousProjects);
+      this.saveProjectsToStorage(previousProjects);
+      this.selectedProject.set(previousSelected);
+      this.toastService.error(`Error actualizando proyecto en base de datos: ${errorMessage}`);
+    }
   }
 
   async toggleProjectStatus(id: string): Promise<void> {
@@ -443,7 +467,10 @@ export class ProjectsService {
 
   async deleteProject(id: string): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const project = this.projectsSignal().find((p) => p.id === id);
+    const previousProjects = this.projectsSignal();
+    const previousExpenses = this.projectExpensesSignal();
+    const previousSelected = this.selectedProject();
+    const project = previousProjects.find((p) => p.id === id);
     if (!project) return;
 
     // Actualización optimista: eliminar proyecto y sus gastos
@@ -459,7 +486,7 @@ export class ProjectsService {
       return updated;
     });
 
-    if (this.selectedProject()?.id === id) {
+    if (previousSelected?.id === id) {
       this.selectedProject.set(null);
     }
 
@@ -467,15 +494,26 @@ export class ProjectsService {
       const { error } = await this.supabase.client.from('projects').delete().eq('id', id);
       if (error) {
         console.error('Error eliminando proyecto en Supabase:', error.message);
-        this.toastService.show(`Error eliminando proyecto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectsSignal.set(previousProjects);
+        this.saveProjectsToStorage(previousProjects);
+        this.projectExpensesSignal.set(previousExpenses);
+        this.saveExpensesToStorage(previousExpenses);
+        this.selectedProject.set(previousSelected);
+        this.toastService.error(`Error eliminando proyecto en base de datos: ${error.message}`);
         return;
       }
-    } catch (err) {
-      console.error('Error de red al eliminar proyecto:', err);
-      this.toastService.show('Error de conexión al eliminar proyecto', { type: 'error' });
-    }
 
-    this.toastService.show(`Proyecto "${project.name}" eliminado`, { type: 'success' });
+      this.toastService.show(`Proyecto "${project.name}" eliminado`, { type: 'success' });
+    } catch (err: unknown) {
+      console.error('Error de red al eliminar proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectsSignal.set(previousProjects);
+      this.saveProjectsToStorage(previousProjects);
+      this.projectExpensesSignal.set(previousExpenses);
+      this.saveExpensesToStorage(previousExpenses);
+      this.selectedProject.set(previousSelected);
+      this.toastService.error(`Error eliminando proyecto en base de datos: ${errorMessage}`);
+    }
   }
 
   // ==========================================
@@ -495,30 +533,31 @@ export class ProjectsService {
       }
 
       if (data) {
-        const mapped: ProjectExpense[] = data.map((row: any) => ({
-          id: String(row.id),
-          projectId: String(row.project_id || row.projectId),
-          date: String(row.date),
-          description: String(row.description),
-          amount: Number(row.amount),
-          person: row.person as ExpensePerson,
-          category: row.category ? String(row.category) : 'General',
-          createdAt: row.created_at ? String(row.created_at) : undefined,
-          currency: (row.currency as 'COP' | 'USD') || 'COP',
-          amountUsd: row.amount_usd != null ? Number(row.amount_usd) : undefined,
-          exchangeRate: row.exchange_rate != null ? Number(row.exchange_rate) : undefined,
+        const mapped: ProjectExpense[] = data.map((row: Record<string, unknown>) => ({
+          id: String(row['id']),
+          projectId: String(row['project_id'] || row['projectId']),
+          date: String(row['date']),
+          description: String(row['description']),
+          amount: Number(row['amount']),
+          person: row['person'] as ExpensePerson,
+          category: row['category'] ? String(row['category']) : 'General',
+          createdAt: row['created_at'] ? String(row['created_at']) : undefined,
+          currency: (row['currency'] as 'COP' | 'USD') || 'COP',
+          amountUsd: row['amount_usd'] != null ? Number(row['amount_usd']) : undefined,
+          exchangeRate: row['exchange_rate'] != null ? Number(row['exchange_rate']) : undefined,
         }));
 
         this.projectExpensesSignal.set(mapped);
         this.saveExpensesToStorage(mapped);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error al cargar gastos de proyectos:', err);
     }
   }
 
   async addProjectExpense(draft: ProjectExpenseDraft): Promise<ProjectExpense> {
     this.lastLocalMutationTime = Date.now();
+    const previousExpenses = this.projectExpensesSignal();
     const tempId = generateProjectExpenseId();
     const newExpense: ProjectExpense = {
       ...draft,
@@ -554,34 +593,43 @@ export class ProjectsService {
 
       if (error) {
         console.error('Error insertando gasto de proyecto:', error.message);
-        this.toastService.show(`Error guardando gasto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectExpensesSignal.set(previousExpenses);
+        this.saveExpensesToStorage(previousExpenses);
+        this.toastService.error(`Error guardando gasto en base de datos: ${error.message}`);
         return newExpense;
-      } else if (data) {
-        newExpense.id = String(data.id);
+      }
+
+      let finalExpense = newExpense;
+      if (data) {
+        const realId = String(data.id);
+        finalExpense = { ...newExpense, id: realId };
         this.projectExpensesSignal.update((list) => {
-          const updated = list.map((e) =>
-            e.id === tempId ? { ...e, id: String(data.id) } : e,
-          );
+          const updated = list.map((e) => (e.id === tempId ? { ...e, id: realId } : e));
           this.saveExpensesToStorage(updated);
           return updated;
         });
       }
-    } catch (err) {
+
+      // Verificar si con este gasto se sobrepasa el presupuesto
+      const metrics = this.getProjectMetrics(draft.projectId);
+      if (metrics.isOverBudget) {
+        this.toastService.show(
+          `⚠️ ¡Presupuesto excedido por $${metrics.overBudgetAmount.toLocaleString('es-CO')}!`,
+          { type: 'warning', duration: 4500 },
+        );
+      } else {
+        this.toastService.show('Gasto agregado al proyecto', { type: 'success' });
+      }
+
+      return finalExpense;
+    } catch (err: unknown) {
       console.error('Error de red al crear gasto de proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectExpensesSignal.set(previousExpenses);
+      this.saveExpensesToStorage(previousExpenses);
+      this.toastService.error(`Error guardando gasto en base de datos: ${errorMessage}`);
+      return newExpense;
     }
-
-    // Verificar si con este gasto se sobrepasa el presupuesto
-    const metrics = this.getProjectMetrics(draft.projectId);
-    if (metrics.isOverBudget) {
-      this.toastService.show(
-        `⚠️ ¡Presupuesto excedido por $${metrics.overBudgetAmount.toLocaleString('es-CO')}!`,
-        { type: 'warning', duration: 4500 },
-      );
-    } else {
-      this.toastService.show('Gasto agregado al proyecto', { type: 'success' });
-    }
-
-    return newExpense;
   }
 
   async updateProjectExpense(id: string, draft: ProjectExpenseDraft): Promise<void> {
@@ -594,10 +642,10 @@ export class ProjectsService {
       return;
     }
     this.lastLocalMutationTime = Date.now();
+    const previousExpenses = this.projectExpensesSignal();
+
     this.projectExpensesSignal.update((list) => {
-      const updated = list.map((e) =>
-        e.id === id ? { ...e, ...draft } : e,
-      );
+      const updated = list.map((e) => (e.id === id ? { ...e, ...draft } : e));
       this.saveExpensesToStorage(updated);
       return updated;
     });
@@ -622,15 +670,20 @@ export class ProjectsService {
 
       if (error) {
         console.error('Error actualizando gasto de proyecto:', error.message);
-        this.toastService.show(`Error actualizando gasto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectExpensesSignal.set(previousExpenses);
+        this.saveExpensesToStorage(previousExpenses);
+        this.toastService.error(`Error actualizando gasto en base de datos: ${error.message}`);
         return;
       }
-    } catch (err) {
-      console.error('Error de red al actualizar gasto de proyecto:', err);
-      this.toastService.show('Error de conexión al actualizar gasto de proyecto', { type: 'error' });
-    }
 
-    this.toastService.show('Gasto actualizado', { type: 'success' });
+      this.toastService.show('Gasto actualizado', { type: 'success' });
+    } catch (err: unknown) {
+      console.error('Error de red al actualizar gasto de proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectExpensesSignal.set(previousExpenses);
+      this.saveExpensesToStorage(previousExpenses);
+      this.toastService.error(`Error actualizando gasto en base de datos: ${errorMessage}`);
+    }
   }
 
   async deleteProjectExpense(id: string): Promise<void> {
@@ -643,6 +696,8 @@ export class ProjectsService {
       return;
     }
     this.lastLocalMutationTime = Date.now();
+    const previousExpenses = this.projectExpensesSignal();
+
     this.projectExpensesSignal.update((list) => {
       const updated = list.filter((e) => e.id !== id);
       this.saveExpensesToStorage(updated);
@@ -653,15 +708,20 @@ export class ProjectsService {
       const { error } = await this.supabase.client.from('project_expenses').delete().eq('id', id);
       if (error) {
         console.error('Error eliminando gasto de proyecto:', error.message);
-        this.toastService.show(`Error eliminando gasto en base de datos: ${error.message}`, { type: 'error' });
+        this.projectExpensesSignal.set(previousExpenses);
+        this.saveExpensesToStorage(previousExpenses);
+        this.toastService.error(`Error eliminando gasto en base de datos: ${error.message}`);
         return;
       }
-    } catch (err) {
-      console.error('Error de red al eliminar gasto de proyecto:', err);
-      this.toastService.show('Error de conexión al eliminar gasto de proyecto', { type: 'error' });
-    }
 
-    this.toastService.show('Gasto eliminado', { type: 'success' });
+      this.toastService.show('Gasto eliminado', { type: 'success' });
+    } catch (err: unknown) {
+      console.error('Error de red al eliminar gasto de proyecto:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.projectExpensesSignal.set(previousExpenses);
+      this.saveExpensesToStorage(previousExpenses);
+      this.toastService.error(`Error eliminando gasto en base de datos: ${errorMessage}`);
+    }
   }
 
   // ==========================================
@@ -692,7 +752,7 @@ export class ProjectsService {
   private async syncLocalProjectsToSupabase(): Promise<void> {
     const locals = this.projectsSignal();
     for (const p of locals) {
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         name: p.name,
         budget_amount: p.budgetAmount,
         currency: p.currency || 'COP',
@@ -746,13 +806,17 @@ export class ProjectsService {
   // ==========================================
 
   private setupRealtime(): void {
-    const proc = (globalThis as any).process;
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
       return;
     }
 
+    if (this.projectsChannel || this.projectExpensesChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.projectsChannel = this.supabase.client
         .channel('public:projects')
         .on(
           'postgres_changes',
@@ -768,7 +832,7 @@ export class ProjectsService {
     }
 
     try {
-      this.supabase.client
+      this.projectExpensesChannel = this.supabase.client
         .channel('public:project_expenses')
         .on(
           'postgres_changes',
@@ -782,5 +846,16 @@ export class ProjectsService {
     } catch (err) {
       console.warn('Realtime subscription no disponible para project_expenses:', err);
     }
+
+    this.destroyRef.onDestroy(() => {
+      if (this.projectsChannel) {
+        void this.supabase.client.removeChannel(this.projectsChannel);
+        this.projectsChannel = null;
+      }
+      if (this.projectExpensesChannel) {
+        void this.supabase.client.removeChannel(this.projectExpensesChannel);
+        this.projectExpensesChannel = null;
+      }
+    });
   }
 }

@@ -3,19 +3,21 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { environment } from '../../../environments/environment';
 
 function isTestEnvironment(): boolean {
-  const proc = (globalThis as any).process;
+  const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
   return (
     typeof proc !== 'undefined' &&
     (Boolean(proc.env?.['VITEST']) || proc.env?.['NODE_ENV'] === 'test')
   );
 }
 
-function createMockClient(): any {
-  const chainable = () => chainable;
+type MockTarget = () => MockTarget;
+
+function createMockClient(): SupabaseClient {
+  const chainable: MockTarget = () => chainable;
   const dummyPromise = Promise.resolve({ data: [], error: null });
 
-  const handler: ProxyHandler<any> = {
-    get(target, prop) {
+  const handler: ProxyHandler<MockTarget> = {
+    get(_target, prop) {
       if (prop === 'then') return dummyPromise.then.bind(dummyPromise);
       if (prop === 'catch') return dummyPromise.catch.bind(dummyPromise);
       if (prop === 'single') return () => Promise.resolve({ data: { id: 'mock-id' }, error: null });
@@ -24,7 +26,7 @@ function createMockClient(): any {
       if (prop === 'auth') {
         return {
           getSession: () => Promise.resolve({ data: { session: { user: { id: 'test-user', email: 'test@familia.com' } } }, error: null }),
-          onAuthStateChange: (cb: any) => {
+          onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
             if (typeof cb === 'function') {
               cb('SIGNED_IN', { user: { id: 'test-user', email: 'test@familia.com' } });
             }
@@ -41,7 +43,7 @@ function createMockClient(): any {
       return new Proxy(chainable, handler);
     },
   };
-  return new Proxy(chainable, handler);
+  return new Proxy(chainable, handler) as unknown as SupabaseClient;
 }
 
 @Injectable({

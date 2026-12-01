@@ -88,7 +88,7 @@ export class DebtProjectionChart {
     },
   };
 
-  private customTooltipHandler(context: { chart: any; tooltip: TooltipModel<'line'> }): void {
+  private customTooltipHandler(context: { chart: { canvas: HTMLCanvasElement }; tooltip: TooltipModel<'line'> }): void {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) return;
@@ -119,7 +119,7 @@ export class DebtProjectionChart {
         .map((point) => {
           const val = point.parsed.y ?? 0;
           const label = point.dataset.label ?? '';
-          const color = (point.dataset as any).borderColor ?? '#000';
+          const color = String((point.dataset as { borderColor?: unknown }).borderColor ?? '#000');
           return `
             <div class="projection-tooltip-row">
               <span class="projection-tooltip-label" style="color: ${escapeHtml(color)}">${escapeHtml(label)}</span>

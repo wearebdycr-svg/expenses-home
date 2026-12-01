@@ -128,7 +128,7 @@ export class ExpenseDailyChart {
     },
   };
 
-  private customTooltipHandler(context: { chart: any; tooltip: TooltipModel<'bar'> }): void {
+  private customTooltipHandler(context: { chart: { canvas: HTMLCanvasElement }; tooltip: TooltipModel<'bar'> }): void {
     const { chart, tooltip } = context;
     const container = chart.canvas.parentNode as HTMLElement | null;
     if (!container) return;
@@ -161,7 +161,7 @@ export class ExpenseDailyChart {
           const val = point.parsed.y ?? 0;
           totalDay += val;
           const label = point.dataset.label ?? '';
-          const color = (point.dataset as any).backgroundColor ?? '#000';
+          const color = String((point.dataset as { backgroundColor?: unknown }).backgroundColor ?? '#000');
           return `
             <div class="daily-tooltip-row">
               <span class="daily-tooltip-label" style="color: ${escapeHtml(color)}">${escapeHtml(label)}</span>

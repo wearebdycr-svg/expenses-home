@@ -162,4 +162,41 @@ describe('CategoriaService', () => {
     expect(rows[0].budgetStatus).toBe('exceeded');
     expect(rows[0].statusColor).toBe('#ef4444');
   });
+
+  it('revierte el presupuesto en memoria y localStorage si Supabase falla en setCategoryBudget (REQ-UX-01)', async () => {
+    const supabase = TestBed.inject((await import('../../../core/services/supabase.service')).SupabaseService);
+    const toast = TestBed.inject((await import('../../../core/services/toast.service')).ToastService);
+    const toastErrorSpy = vi.spyOn(toast, 'error');
+
+    // Estado inicial válido
+    await service.setCategoryBudget('Mercado', 600_000, false);
+    expect(service.budgetsByCategory()['Mercado']).toBe(600_000);
+
+    // Simular fallo de Supabase al actualizar o eliminar tope
+    const originalClient = supabase.client;
+    (supabase as unknown as { client: unknown }).client = {
+      from: () => ({
+        upsert: async () => ({ error: { message: 'Upsert budget RLS denied' } }),
+        delete: () => ({
+          eq: async () => {
+            throw new Error('Network error');
+          },
+        }),
+      }),
+    };
+
+    try {
+      // 1. Fallo en upsert
+      await service.setCategoryBudget('Mercado', 900_000, true);
+      expect(service.budgetsByCategory()['Mercado']).toBe(600_000);
+      expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Upsert budget RLS denied'));
+
+      // 2. Excepción al eliminar tope (amount = 0)
+      await service.setCategoryBudget('Mercado', 0, true);
+      expect(service.budgetsByCategory()['Mercado']).toBe(600_000);
+      expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Error de conexión'));
+    } finally {
+      (supabase as unknown as { client: unknown }).client = originalClient;
+    }
+  });
 });

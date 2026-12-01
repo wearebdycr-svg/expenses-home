@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Icon } from '../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../shared/ui/confirm-dialog/confirm-dialog.service';
 import { ProjectsService } from './data/projects.service';
 import type {
   Project,
@@ -32,6 +33,7 @@ import { ProjectExpenseModal } from './components/project-expense-modal/project-
 })
 export class ProyectosPage {
   protected readonly projectsService = inject(ProjectsService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   // Modals state
   protected readonly isProjectModalOpen = signal(false);
@@ -66,13 +68,15 @@ export class ProyectosPage {
     this.closeProjectModal();
   }
 
-  protected onDeleteProject(project: Project): void {
-    if (
-      confirm(
-        `¿Estás seguro de eliminar el proyecto "${project.name}" y todos sus gastos asociados?`,
-      )
-    ) {
-      this.projectsService.deleteProject(project.id);
+  protected async onDeleteProject(project: Project): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar proyecto',
+      message: `¿Estás seguro de eliminar el proyecto "${project.name}" y todos sus gastos asociados?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
+      void this.projectsService.deleteProject(project.id);
     }
   }
 
@@ -106,9 +110,15 @@ export class ProyectosPage {
     this.closeExpenseModal();
   }
 
-  protected onDeleteExpense(expense: ProjectExpense): void {
-    if (confirm(`¿Eliminar el gasto "${expense.description}"?`)) {
-      this.projectsService.deleteProjectExpense(expense.id);
+  protected async onDeleteExpense(expense: ProjectExpense): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar gasto',
+      message: `¿Eliminar el gasto "${expense.description}"?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
+      void this.projectsService.deleteProjectExpense(expense.id);
     }
   }
 

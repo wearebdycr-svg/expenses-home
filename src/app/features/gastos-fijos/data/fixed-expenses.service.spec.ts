@@ -156,4 +156,74 @@ describe('FixedExpensesService - Gastos Fijos Mensuales', () => {
     const updatedStatuses = service.monthlyStatuses();
     expect(updatedStatuses[0].vencimiento?.fechaLimiteCalculada).toBe('2026-11-25');
   });
+
+  describe('Rollback optimista ante fallos de Supabase (REQ-UX-01)', () => {
+    it('revierte addFixedExpense, updateFixedExpense y deleteFixedExpense cuando Supabase retorna error o falla la red', async () => {
+      const supabase = TestBed.inject((await import('../../../core/services/supabase.service')).SupabaseService);
+      const toast = TestBed.inject((await import('../../../core/services/toast.service')).ToastService);
+      const toastErrorSpy = vi.spyOn(toast, 'error');
+
+      const base = await service.addFixedExpense({
+        name: 'Internet Base',
+        expectedAmount: 90_000,
+        person: 'Compartido',
+        dueDay: 5,
+        status: 'activo',
+      });
+      expect(service.fixedExpenses().length).toBe(1);
+
+      const originalClient = supabase.client;
+      (supabase as unknown as { client: unknown }).client = {
+        from: () => ({
+          insert: () => ({
+            select: () => ({
+              single: async () => ({ data: null, error: { message: 'Insert fixed error' } }),
+            }),
+          }),
+          update: () => ({
+            eq: async () => ({ error: { message: 'Update fixed error' } }),
+          }),
+          delete: () => ({
+            eq: async () => {
+              throw new Error('Delete network timeout');
+            },
+          }),
+        }),
+      };
+
+      try {
+        // 1. Fallo en addFixedExpense
+        await service.addFixedExpense({
+          name: 'Gasto Fallido',
+          expectedAmount: 50_000,
+          person: 'Charlie',
+          dueDay: 10,
+          status: 'activo',
+        });
+        expect(service.fixedExpenses().length).toBe(1);
+        expect(service.fixedExpenses()[0].name).toBe('Internet Base');
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Insert fixed error'));
+
+        // 2. Fallo en updateFixedExpense
+        await service.updateFixedExpense(base.id, {
+          name: 'Internet Editado',
+          expectedAmount: 120_000,
+          person: 'Compartido',
+          dueDay: 8,
+          status: 'activo',
+        });
+        expect(service.fixedExpenses()[0].name).toBe('Internet Base');
+        expect(service.fixedExpenses()[0].expectedAmount).toBe(90_000);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Update fixed error'));
+
+        // 3. Excepción en deleteFixedExpense
+        await service.deleteFixedExpense(base.id);
+        expect(service.fixedExpenses().length).toBe(1);
+        expect(service.fixedExpenses()[0].id).toBe(base.id);
+        expect(toastErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Delete network timeout'));
+      } finally {
+        (supabase as unknown as { client: unknown }).client = originalClient;
+      }
+    });
+  });
 });

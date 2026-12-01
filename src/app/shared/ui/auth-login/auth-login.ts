@@ -1,14 +1,18 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  effect,
   inject,
   output,
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { BiometricAuthService } from '../../../core/services/biometric-auth.service';
 import { SupabaseAuthService } from '../../../core/services/supabase-auth.service';
 import { Icon } from '../icon/icon';
+
+const LAST_EMAIL_STORAGE_KEY = 'expenses_home_last_email_v1';
 
 @Component({
   selector: 'app-auth-login',
@@ -20,16 +24,34 @@ import { Icon } from '../icon/icon';
 })
 export class AuthLogin {
   protected readonly supabaseAuth = inject(SupabaseAuthService);
+  protected readonly biometricAuth = inject(BiometricAuthService);
 
   authenticated = output<void>();
 
-  protected readonly email = signal<string>('');
+  protected readonly email = signal<string>(this.readLastEmail());
   protected readonly password = signal<string>('');
   protected readonly isSignUpMode = signal<boolean>(false);
   protected readonly showPassword = signal<boolean>(false);
+  protected readonly enableBiometric = signal<boolean>(true);
   protected readonly isLoading = signal<boolean>(false);
   protected readonly errorMessage = signal<string>('');
   protected readonly successMessage = signal<string>('');
+
+  private hasAutoPromptedBiometric = false;
+
+  constructor() {
+    effect(() => {
+      if (
+        !this.hasAutoPromptedBiometric &&
+        this.biometricAuth.canUseBiometric() &&
+        !this.isSignUpMode() &&
+        !this.supabaseAuth.isLockedOut()
+      ) {
+        this.hasAutoPromptedBiometric = true;
+        void this.onBiometricLogin();
+      }
+    });
+  }
 
   protected toggleMode(): void {
     this.isSignUpMode.update((v) => !v);
@@ -87,6 +109,10 @@ export class AuthLogin {
           this.handleAuthError(error);
           return;
         }
+        this.saveLastEmail(rawEmail);
+        if (this.biometricAuth.isAvailable() && this.enableBiometric()) {
+          await this.biometricAuth.saveCredentials(rawEmail, rawPass);
+        }
         this.authenticated.emit();
       }
     } catch (err: unknown) {
@@ -94,6 +120,70 @@ export class AuthLogin {
       this.errorMessage.set('Error al conectar: ' + msg);
     } finally {
       this.isLoading.set(false);
+    }
+  }
+
+  protected async onBiometricLogin(): Promise<void> {
+    if (this.isLoading() || this.supabaseAuth.isLockedOut() || !this.biometricAuth.canUseBiometric()) {
+      return;
+    }
+
+    this.isLoading.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    try {
+      const creds = await this.biometricAuth.unlockCredentials();
+      if (!creds) {
+        return;
+      }
+
+      const { error } = await this.supabaseAuth.signInWithPassword(
+        creds.username,
+        creds.password,
+      );
+      if (error) {
+        if (error.message.toLowerCase().includes('invalid login credentials')) {
+          await this.biometricAuth.clearCredentials();
+          this.errorMessage.set(
+            'La contraseña cambió o expiró. Inicia sesión con tu contraseña para actualizar la huella.',
+          );
+        } else {
+          this.handleAuthError(error);
+        }
+        return;
+      }
+
+      this.saveLastEmail(creds.username);
+      this.authenticated.emit();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set('Error al verificar huella: ' + msg);
+    } finally {
+      this.isLoading.set(false);
+    }
+  }
+
+  protected async onForgetBiometric(): Promise<void> {
+    await this.biometricAuth.clearCredentials();
+    this.successMessage.set('Huella desvinculada de este dispositivo.');
+  }
+
+  private readLastEmail(): string {
+    if (typeof localStorage === 'undefined') return '';
+    try {
+      return localStorage.getItem(LAST_EMAIL_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private saveLastEmail(email: string): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(LAST_EMAIL_STORAGE_KEY, email);
+    } catch {
+      // Ignorar fallos de almacenamiento
     }
   }
 

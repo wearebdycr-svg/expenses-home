@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getRemoteConfig,
@@ -52,7 +52,9 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfigValues = {
 export class RemoteConfigService {
   private readonly supabase = inject(SupabaseService);
   private readonly toastService = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
   private remoteConfigInstance: RemoteConfig | null = null;
+  private realtimeChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   // Signals reactivos para el estado global (Criterio 1.1 y 2.1)
   readonly isLoaded = signal<boolean>(false);
@@ -138,7 +140,8 @@ export class RemoteConfigService {
     const cleanCat = category.trim();
     if (cleanCat.startsWith('__cron_')) return;
 
-    const current = { ...this.customBudgets() };
+    const previous = { ...this.customBudgets() };
+    const current = { ...previous };
     if (amount === null || amount <= 0) {
       delete current[cleanCat]; // 0 o null elimina la clave para evitar resurrección zombi
     } else {
@@ -149,7 +152,12 @@ export class RemoteConfigService {
     this.saveCustomBudgetsToStorage(current);
 
     // Sincronizar en base de datos Supabase
-    await this.syncBudgetToDb(cleanCat, amount && amount > 0 ? Math.round(amount) : 0, forceInTest);
+    await this.syncBudgetToDb(
+      cleanCat,
+      amount && amount > 0 ? Math.round(amount) : 0,
+      forceInTest,
+      previous,
+    );
   }
 
   private loadCustomBudgetsFromStorage(): Record<string, number> {
@@ -218,11 +226,23 @@ export class RemoteConfigService {
     }
   }
 
-  private async syncBudgetToDb(category: string, amount: number, forceInTest = false): Promise<void> {
+  private async syncBudgetToDb(
+    category: string,
+    amount: number,
+    forceInTest = false,
+    previous?: Record<string, number>,
+  ): Promise<void> {
     const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (!forceInTest && (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST'])) {
       return;
     }
+
+    const rollback = () => {
+      if (previous !== undefined) {
+        this.customBudgets.set(previous);
+        this.saveCustomBudgetsToStorage(previous);
+      }
+    };
 
     try {
       if (amount <= 0) {
@@ -233,6 +253,7 @@ export class RemoteConfigService {
 
         if (error) {
           console.error('Error eliminando tope en Supabase:', error.message);
+          rollback();
           this.toastService.error(`Error guardando tope en BD: ${error.message}`);
         }
       } else {
@@ -242,11 +263,13 @@ export class RemoteConfigService {
 
         if (error) {
           console.error('Error guardando tope en Supabase:', error.message);
+          rollback();
           this.toastService.error(`Error guardando tope en BD: ${error.message}`);
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('No se pudo sincronizar tope en Supabase:', err);
+      rollback();
       this.toastService.error('Error de conexión al guardar tope en base de datos');
     }
   }
@@ -257,8 +280,12 @@ export class RemoteConfigService {
       return;
     }
 
+    if (this.realtimeChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.realtimeChannel = this.supabase.client
         .channel('public:category_budgets')
         .on(
           'postgres_changes',
@@ -268,6 +295,13 @@ export class RemoteConfigService {
           },
         )
         .subscribe();
+
+      this.destroyRef.onDestroy(() => {
+        if (this.realtimeChannel) {
+          void this.supabase.client.removeChannel(this.realtimeChannel);
+          this.realtimeChannel = null;
+        }
+      });
     } catch (err) {
       console.warn('Realtime subscription no disponible para category_budgets:', err);
     }

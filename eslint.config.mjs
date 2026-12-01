@@ -5,6 +5,9 @@ import pluginSecurity from 'eslint-plugin-security';
 
 export default tseslint.config(
   {
+    ignores: ['android/**', 'dist/**', '.planning/**', 'node_modules/**'],
+  },
+  {
     files: ['**/*.ts'],
     extends: [
       ...tseslint.configs.recommended,
@@ -31,7 +34,7 @@ export default tseslint.config(
       ],
       // Advertencia para outputs legítimos como cancel/close en ventanas modales
       '@angular-eslint/no-output-native': 'warn',
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': [
         'warn',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },

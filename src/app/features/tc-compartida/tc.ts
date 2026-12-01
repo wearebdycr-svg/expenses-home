@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Icon } from '../../shared/ui/icon/icon';
+import { ConfirmDialogService } from '../../shared/ui/confirm-dialog/confirm-dialog.service';
 import { TcCardsGrid } from './components/tc-cards-grid/tc-cards-grid';
 import { TcCardModal } from './components/tc-card-modal/tc-card-modal';
 import { TcFilters } from './components/tc-filters/tc-filters';
@@ -34,6 +35,7 @@ export type TcViewTab = 'consumptions' | 'payments';
 })
 export class TcPage {
   protected readonly tcService = inject(TcService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
 
   constructor() {
     // Al entrar a la sección de TCs, siempre mostrar el panel principal con todas las tarjetas
@@ -142,8 +144,14 @@ export class TcPage {
     this.closeCardModal();
   }
 
-  protected onDeleteCard(card: TcCard): void {
-    if (confirm(`¿Estás seguro de que deseas eliminar la tarjeta "${card.name}"? Los consumos previos seguirán en la base de datos.`)) {
+  protected async onDeleteCard(card: TcCard): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar tarjeta',
+      message: `¿Estás seguro de que deseas eliminar la tarjeta "${card.name}"? Los consumos previos seguirán en la base de datos.`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
       this.tcService.deleteCard(card.id);
     }
   }

@@ -24,8 +24,8 @@ export class CategoriaService {
   readonly alertThresholdPct = computed(() => this.remoteConfig.alertThresholdPct());
   readonly budgetsByCategory = this.remoteConfig.budgetsByCategory;
 
-  async setCategoryBudget(category: string, amount: number | null): Promise<void> {
-    await this.remoteConfig.setCategoryBudget(category, amount);
+  async setCategoryBudget(category: string, amount: number | null, forceInTest = false): Promise<void> {
+    await this.remoteConfig.setCategoryBudget(category, amount, forceInTest);
   }
 
   readonly year = signal<number>(new Date().getFullYear());

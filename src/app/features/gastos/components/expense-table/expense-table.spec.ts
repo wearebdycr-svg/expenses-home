@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { ExpensesService } from '../../data/expenses.service';
+import { ConfirmDialogService } from '../../../../shared/ui/confirm-dialog/confirm-dialog.service';
 import { ExpenseTable } from './expense-table';
 
 describe('ExpenseTable', () => {
@@ -56,8 +57,8 @@ describe('ExpenseTable', () => {
     expect(spy).toHaveBeenCalledWith(service.filteredExpenses()[0]);
   });
 
-  it('deletes the expense when user confirms', () => {
-    service.addExpense({
+  it('deletes the expense when user confirms', async () => {
+    await service.addExpense({
       date: '2026-07-28',
       person: 'Compartido',
       category: 'Mercado',
@@ -66,8 +67,11 @@ describe('ExpenseTable', () => {
     });
     fixture.detectChanges();
 
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmDialog = TestBed.inject(ConfirmDialogService);
+    vi.spyOn(confirmDialog, 'confirm').mockResolvedValue(true);
     fixture.nativeElement.querySelector('.icon-btn--delete').click();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(service.filteredExpenses().length).toBe(0);
   });
 

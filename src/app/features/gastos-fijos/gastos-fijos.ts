@@ -8,6 +8,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { Icon } from '../../shared/ui/icon/icon';
 import { Select, type SelectOption } from '../../shared/ui/select/select';
+import { ConfirmDialogService } from '../../shared/ui/confirm-dialog/confirm-dialog.service';
+import { ToastService } from '../../core/services/toast.service';
 import { FixedExpensesService } from './data/fixed-expenses.service';
 import type {
   EstadoVencimiento,
@@ -28,6 +30,8 @@ import { MONTHS } from '../gastos/data/expense.model';
 })
 export class GastosFijosPage {
   protected readonly service = inject(FixedExpensesService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
+  private readonly toastService = inject(ToastService);
 
   protected readonly isModalOpen = signal(false);
   protected readonly editingFixedExpense = signal<FixedExpense | null>(null);
@@ -73,19 +77,38 @@ export class GastosFijosPage {
     this.editingFixedExpense.set(null);
   }
 
-  protected onSave(draft: FixedExpenseDraft): void {
+  protected async onSave(draft: FixedExpenseDraft): Promise<void> {
     const current = this.editingFixedExpense();
-    if (current) {
-      this.service.updateFixedExpense(current.id, draft);
-    } else {
-      this.service.addFixedExpense(draft);
+    try {
+      if (current) {
+        await this.service.updateFixedExpense(current.id, draft);
+        this.toastService.success(`Gasto fijo "${draft.name}" actualizado`);
+      } else {
+        await this.service.addFixedExpense(draft);
+        this.toastService.success(`Gasto fijo "${draft.name}" creado`);
+      }
+      this.closeModal();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Error inesperado';
+      this.toastService.error(`No se pudo guardar el gasto fijo: ${message}`);
     }
-    this.closeModal();
   }
 
-  protected onDelete(fixed: FixedExpense): void {
-    if (confirm(`¿Estás seguro de eliminar el gasto fijo "${fixed.name}"?`)) {
-      this.service.deleteFixedExpense(fixed.id);
+  protected async onDelete(fixed: FixedExpense): Promise<void> {
+    const confirmed = await this.confirmDialog.confirm({
+      title: 'Eliminar gasto fijo',
+      message: `¿Estás seguro de eliminar el gasto fijo "${fixed.name}"?`,
+      confirmText: 'Eliminar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
+
+    try {
+      await this.service.deleteFixedExpense(fixed.id);
+      this.toastService.success(`Gasto fijo "${fixed.name}" eliminado`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Error inesperado';
+      this.toastService.error(`No se pudo eliminar el gasto fijo: ${message}`);
     }
   }
 

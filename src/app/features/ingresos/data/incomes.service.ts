@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PushNotificationService } from '../../../core/services/push-notification.service';
@@ -33,6 +33,8 @@ export class IncomesService {
   private readonly supabase = inject(SupabaseService);
   private readonly toastService = inject(ToastService);
   private readonly pushNotificationService = inject(PushNotificationService);
+  private readonly destroyRef = inject(DestroyRef);
+  private realtimeChannel: ReturnType<SupabaseService['client']['channel']> | null = null;
 
   private readonly incomes = signal<Income[]>([]);
   private lastLocalMutationTime = 0;
@@ -135,20 +137,21 @@ export class IncomesService {
       }
 
       if (data) {
-        const mapped: Income[] = data.map((item: any) => ({
-          id: String(item.id),
-          date: String(item.date),
-          person: item.person as Person,
-          source: item.source as IncomeSource,
-          description: String(item.description),
-          amount: Number(item.amount),
+        const mapped: Income[] = data.map((item: Record<string, unknown>) => ({
+          id: String(item['id']),
+          date: String(item['date']),
+          person: item['person'] as Person,
+          source: item['source'] as IncomeSource,
+          description: String(item['description']),
+          amount: Number(item['amount']),
         }));
         this.incomes.set(mapped);
         this.error.set(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Error conectando a Supabase:', err);
-      this.error.set(err?.message ?? 'Error inesperado de conexión');
+      const message = err instanceof Error ? err.message : 'Error inesperado de conexión';
+      this.error.set(message);
     } finally {
       if (showLoading) {
         this.loading.set(false);
@@ -158,6 +161,7 @@ export class IncomesService {
 
   async addIncome(draft: IncomeDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.incomes();
     const tempId = generateId();
     const optimisticIncome: Income = { ...draft, id: tempId };
 
@@ -181,27 +185,31 @@ export class IncomesService {
 
       if (error) {
         console.error('Error insertando en Supabase:', error);
+        this.incomes.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error guardando ingreso en base de datos: ${error.message}`);
-        this.incomes.update((list) => list.filter((inc) => inc.id !== tempId));
         return;
       }
 
       if (data) {
-        // Reemplazar el ID temporal en el objeto en silencio sin recrear el array
-        const found = this.incomes().find((inc) => inc.id === tempId);
-        if (found) {
-          found.id = String(data.id);
-        }
+        // Reemplazar el ID temporal de forma inmutable
+        this.incomes.update((list) =>
+          list.map((inc) => (inc.id === tempId ? { ...inc, id: String(data.id) } : inc)),
+        );
       }
       this.toastService.success('Ingreso registrado exitosamente');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red insertando en Supabase:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.incomes.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error guardando ingreso en base de datos: ${errorMessage}`);
     }
   }
 
   async updateIncome(id: string, draft: IncomeDraft): Promise<void> {
     this.lastLocalMutationTime = Date.now();
+    const previous = this.incomes();
     // Actualización optimista local inmediata
     this.incomes.update((list) =>
       list.map((income) => (income.id === id ? { ...draft, id } : income))
@@ -221,20 +229,25 @@ export class IncomesService {
 
       if (error) {
         console.error('Error actualizando en Supabase:', error);
+        this.incomes.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error actualizando ingreso en base de datos: ${error.message}`);
         return;
       }
       this.toastService.success('Ingreso actualizado correctamente');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red actualizando en Supabase:', err);
-      this.toastService.error('Error de conexión al actualizar ingreso');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.incomes.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error actualizando ingreso en base de datos: ${errorMessage}`);
     }
   }
 
   async deleteIncome(id: string): Promise<void> {
     this.lastLocalMutationTime = Date.now();
-    const existing = this.incomes().find((inc) => inc.id === id);
+    const previous = this.incomes();
+    const existing = previous.find((inc) => inc.id === id);
 
     // Actualización optimista local inmediata
     this.incomes.update((list) => list.filter((income) => income.id !== id));
@@ -263,40 +276,55 @@ export class IncomesService {
 
       if (error) {
         console.error('Error eliminando en Supabase:', error);
+        this.incomes.set(previous);
         this.error.set(error.message);
         this.toastService.error(`Error eliminando ingreso en base de datos: ${error.message}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de red eliminando en Supabase:', err);
-      this.toastService.error('Error de conexión al eliminar ingreso');
+      const errorMessage = err instanceof Error ? err.message : 'Error de conexión';
+      this.incomes.set(previous);
+      this.error.set(errorMessage);
+      this.toastService.error(`Error eliminando ingreso en base de datos: ${errorMessage}`);
     }
   }
 
   private setupRealtime(): void {
-    const proc = (globalThis as any).process;
+    const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
     if (proc?.env?.['NODE_ENV'] === 'test' || proc?.env?.['VITEST']) {
       return;
     }
 
+    if (this.realtimeChannel) {
+      return;
+    }
+
     try {
-      this.supabase.client
+      this.realtimeChannel = this.supabase.client
         .channel('public:incomes')
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'incomes' },
-          (payload: any) => {
+          (payload: { eventType?: string; new?: Record<string, unknown>; old?: Record<string, unknown> }) => {
             if (Date.now() - this.lastLocalMutationTime < 2500) {
               return;
             }
             this.loadIncomes(false);
             if (payload?.eventType === 'INSERT' && payload?.new) {
-              this.pushNotificationService.notifyIncomingIncome(payload.new);
+              this.pushNotificationService.notifyIncomingIncome(payload.new as Parameters<PushNotificationService['notifyIncomingIncome']>[0]);
             } else if (payload?.eventType === 'DELETE' && payload?.old) {
-              this.pushNotificationService.notifyIncomingIncomeDeleted(payload.old);
+              this.pushNotificationService.notifyIncomingIncomeDeleted(payload.old as Parameters<PushNotificationService['notifyIncomingIncomeDeleted']>[0]);
             }
           }
         )
         .subscribe();
+
+      this.destroyRef.onDestroy(() => {
+        if (this.realtimeChannel) {
+          void this.supabase.client.removeChannel(this.realtimeChannel);
+          this.realtimeChannel = null;
+        }
+      });
     } catch (err) {
       console.warn('Realtime subscription no disponible:', err);
     }

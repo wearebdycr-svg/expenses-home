@@ -71,9 +71,9 @@ export class IncomeTrendChart {
       legend: { display: false },
       tooltip: {
         enabled: false,
-        external: externalTooltipHandler((tooltip) => {
+        external: externalTooltipHandler<'line'>((tooltip) => {
           const rawTitle = tooltip.title[0] ?? '';
-          const monthIndex = MONTH_ABBREVIATIONS.indexOf(rawTitle as any);
+          const monthIndex = (MONTH_ABBREVIATIONS as readonly string[]).indexOf(rawTitle);
           const fullMonthName = monthIndex >= 0 ? MONTHS[monthIndex] : rawTitle;
           const point = tooltip.dataPoints[0];
           const val = point?.parsed?.y ?? 0;

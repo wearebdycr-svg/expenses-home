@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { SupabaseService } from '../../../core/services/supabase.service';
 import { ExpensesService } from '../../gastos/data/expenses.service';
 import { IncomesService } from '../../ingresos/data/incomes.service';
@@ -38,22 +38,41 @@ export class ResumenService {
   readonly loading = signal<boolean>(false);
 
   constructor() {
-    this.loadFromView();
+    effect(() => {
+      // Lectura reactiva de colecciones completas
+      this.expensesService.allExpenses();
+      this.incomesService.allIncomes();
+
+      // Invalidación inmediata en memoria: al poner dbRows en null, summaryRows()
+      // recalcula instantáneamente usando los signals locales (0 ms)
+      this.dbRows.set(null);
+
+      // Revalidación asíncrona contra la vista v_monthly_summary de Supabase
+      // untracked previene que las dependencias internas de loadYearSummary reactiven el effect
+      untracked(() => {
+        void this.loadYearSummary(this.year());
+      });
+    });
   }
 
   setYear(year: number): void {
     this.year.set(year);
-    this.loadFromView(year);
+    void this.loadYearSummary(year);
   }
 
   setPerson(person: ResumenPerson): void {
     this.person.set(person);
   }
 
+  invalidateSummary(): void {
+    this.dbRows.set(null);
+    void this.loadYearSummary(this.year());
+  }
+
   /**
    * Carga los datos consolidados directamente de la vista SQL de Supabase (Fase 2)
    */
-  async loadFromView(year: number = this.year()): Promise<void> {
+  async loadYearSummary(year: number = this.year()): Promise<void> {
     try {
       this.loading.set(true);
       const { data, error } = await this.supabase.client
@@ -87,6 +106,13 @@ export class ResumenService {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  /**
+   * Alias delegado de loadYearSummary para retrocompatibilidad
+   */
+  async loadFromView(year: number = this.year()): Promise<void> {
+    return this.loadYearSummary(year);
   }
 
   /**

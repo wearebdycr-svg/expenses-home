@@ -607,11 +607,28 @@ export class ExpenseFormModal {
 
   protected readonly confirmationType = signal<'none' | 'personal-tc-prompt'>('none');
 
+  private formatDescriptionWithTag(rawText: string, entityName?: string, tagPrefix?: 'Deuda' | 'Evento'): string {
+    const trimmed = rawText.trim();
+    if (!entityName || !tagPrefix) {
+      return trimmed.slice(0, 100);
+    }
+
+    const suffix = ` [${tagPrefix}: ${entityName}]`;
+    if (trimmed.toLowerCase().includes(entityName.toLowerCase())) {
+      return trimmed.slice(0, 100);
+    }
+
+    const available = Math.max(0, 100 - suffix.length);
+    const baseText = trimmed.slice(0, available).trimEnd();
+    return `${baseText}${suffix}`.slice(0, 100);
+  }
+
   protected onSubmit(): void {
     this.hasSubmitted.set(true);
     if (this.hasErrors()) return;
 
-    const description = this.description().trim().slice(0, 100);
+    const rawDescription = this.description().trim();
+    const description = rawDescription.slice(0, 100);
     const person = this.person();
     if (!person || !description || !this.date() || !this.category()) {
       return;
@@ -676,16 +693,11 @@ export class ExpenseFormModal {
     // 2. Abono a Crédito / Deuda
     if (dest === 'deuda') {
       const debt = this.targetDebt();
-      let finalDescription = description;
+      const finalDescription = this.formatDescriptionWithTag(rawDescription, debt?.name, 'Deuda');
       let finalCategory = this.category();
 
-      if (debt) {
-        if (!finalDescription.toLowerCase().includes(debt.name.toLowerCase())) {
-          finalDescription = `${finalDescription} [Deuda: ${debt.name}]`;
-        }
-        if (finalCategory === 'Deudas') {
-          finalCategory = debt.name as ExpenseCategory;
-        }
+      if (debt && finalCategory === 'Deudas') {
+        finalCategory = debt.name as ExpenseCategory;
       }
 
       this.save.emit({
@@ -704,13 +716,7 @@ export class ExpenseFormModal {
     // 3. Proyecto / Evento
     if (dest === 'proyecto') {
       const project = this.targetProject();
-      let finalDescription = description;
-
-      if (project) {
-        if (!finalDescription.toLowerCase().includes(project.name.toLowerCase())) {
-          finalDescription = `${finalDescription} [Evento: ${project.name}]`;
-        }
-      }
+      const finalDescription = this.formatDescriptionWithTag(rawDescription, project?.name, 'Evento');
 
       this.save.emit({
         date: this.date(),

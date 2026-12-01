@@ -168,7 +168,7 @@ export class PushNotificationService {
       });
 
       // 4. Listener para errores de registro
-      await PushNotifications.addListener('registrationError', (error: any) => {
+      await PushNotifications.addListener('registrationError', (error: unknown) => {
         console.warn('[Native Push] Error de registro FCM:', error);
       });
 
@@ -300,7 +300,7 @@ export class PushNotificationService {
         this.toastService.warning('Permisos de notificación no otorgados en el móvil.');
         return null;
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[Native Push] Error solicitando permisos nativos:', err);
       this.toastService.error('Error al activar notificaciones en la app');
       return null;
@@ -335,9 +335,10 @@ export class PushNotificationService {
             serviceWorkerRegistration: swReg,
             ...(vapidKey ? { vapidKey } : {}),
           });
-        } catch (e: any) {
+        } catch (e: unknown) {
           console.error('[PushNotificationService] Error al obtener getToken de Firebase:', e);
-          this.toastService.error(`Error Firebase: ${e?.message || e}`);
+          const message = e instanceof Error ? e.message : String(e);
+          this.toastService.error(`Error Firebase: ${message}`);
           return null;
         }
       }
@@ -358,7 +359,7 @@ export class PushNotificationService {
 
       this.toastService.success('Notificaciones del hogar activadas en este equipo');
       return token;
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[PushNotificationService] Error al suscribirse a notificaciones:', err);
       this.toastService.error('Error al registrar dispositivo para notificaciones push');
       return null;
@@ -371,7 +372,7 @@ export class PushNotificationService {
   getApiUrl(endpoint: string): string {
     const cleanPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
     if (this.isNative()) {
-      const base = (environment as any).apiUrl || 'https://finanzas-hogar-control-familiar.vercel.app';
+      const base = (environment as { apiUrl?: string }).apiUrl || 'https://finanzas-hogar-control-familiar.vercel.app';
       return `${base.replace(/\/$/, '')}${cleanPath}`;
     }
     return cleanPath;
