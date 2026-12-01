@@ -869,5 +869,47 @@ describe('TcService - Módulo TC Compartida y Conciliación', () => {
       }
     });
   });
+
+  describe('Abono a TC compartida con paymentCategory TC-compartida', () => {
+    it('reconoce abonos TC-compartida y descuenta deuda/libera cupo incluso cuando card.id !== tc-compartida', () => {
+      const customSharedCard = tcService.addCard({
+        name: 'Bancolombia Compartida Custom',
+        bank: 'Bancolombia',
+        lastDigits: '0066',
+        person: 'Compartido',
+        themeId: 'emerald',
+        quota: 5_000_000,
+        paymentCategory: 'TC-compartida',
+        description: 'Tarjeta compartida con ID personalizado',
+      });
+
+      expect(customSharedCard.id).not.toBe('tc-compartida');
+
+      tcService.addTcExpense({
+        date: '2026-07-05',
+        person: 'Compartido',
+        description: 'Mercado mensual',
+        amount: 600_000,
+        category: 'Mercado',
+        cardId: customSharedCard.id,
+      });
+
+      expensesService.addExpense({
+        date: '2026-07-10',
+        person: 'Charlie',
+        category: 'TC-compartida',
+        description: 'Abono TC compartida',
+        amount: 250_000,
+      });
+
+      const paymentExpense = expensesService.allExpenses()[0];
+      expect(tcService.isPaymentForCard(paymentExpense, customSharedCard)).toBe(true);
+
+      const metrics = tcService.getCardMetrics(customSharedCard.id);
+      expect(metrics.totalPayments).toBe(250_000);
+      expect(metrics.pendingDebt).toBe(350_000);
+      expect(metrics.quotaRemaining).toBe(4_650_000);
+    });
+  });
 });
 

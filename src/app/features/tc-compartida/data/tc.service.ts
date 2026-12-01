@@ -436,7 +436,7 @@ export class TcService {
     const expCat = (expense.category || '').trim();
 
     // 1. Coincidencia directa por categoría seleccionada en Gastos Diarios
-    if (card.id === 'tc-compartida') {
+    if (card.id === 'tc-compartida' || card.paymentCategory === 'TC-compartida') {
       if (
         expCat === 'TC-compartida' ||
         expCat === card.name ||

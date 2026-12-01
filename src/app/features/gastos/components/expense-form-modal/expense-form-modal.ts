@@ -659,9 +659,14 @@ export class ExpenseFormModal {
         return;
       }
 
-      // Si es TC personal con Benny o Charlie, y no estamos editando:
+      // Si es TC personal con Benny o Charlie, o se eligió explícitamente categoría TC-compartida con destino TC:
       // preguntar si es consumo o pago
-      if (person !== 'Compartido' && tc && tc.person !== 'Compartido' && !this.isEditMode()) {
+      if (
+        person !== 'Compartido' &&
+        tc &&
+        (tc.person !== 'Compartido' || cat === 'TC-compartida') &&
+        !this.isEditMode()
+      ) {
         this.confirmationType.set('personal-tc-prompt');
         return;
       }

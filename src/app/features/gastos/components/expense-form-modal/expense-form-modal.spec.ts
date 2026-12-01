@@ -509,6 +509,31 @@ describe('ExpenseFormModal', () => {
       expect(emitted.description).toBe('Abono mensual a Hipoteca apartamento');
       expect(emitted.description).not.toContain('[Deuda:');
     });
+
+    it('triggers personal-tc-prompt for TC-compartida when paymentDestination is tc and handles Abono/Pago', () => {
+      const saveSpy = vi.spyOn(component.save, 'emit');
+
+      component['person'].set('Charlie');
+      component['category'].set('TC-compartida');
+      component['description'].set('Abono TC compartida');
+      component['amount'].set('300000');
+      component['onPaymentDestinationChange']('tc');
+
+      component['onSubmit']();
+
+      expect(component['confirmationType']()).toBe('personal-tc-prompt');
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      component['confirmPersonalTcMovement']('payment');
+
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][0]).toMatchObject({
+        person: 'Charlie',
+        category: 'TC-compartida',
+        description: 'Abono TC compartida',
+        amount: 300000,
+      });
+    });
   });
 });
 
