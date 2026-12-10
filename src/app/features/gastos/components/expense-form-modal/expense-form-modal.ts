@@ -226,11 +226,22 @@ export class ExpenseFormModal {
     }
 
     if (main === 'Gastos Fijos') {
-      const activeFixed = this.fixedExpensesService.activeFixedExpenses();
-      if (activeFixed.length === 0) {
-        return [{ value: '', label: 'Sin gastos fijos registrados' }];
+      const pendingFixed = this.fixedExpensesService.getPendingFixedExpensesForDate(this.date());
+      const currentCat = this.category();
+      const optionsSource = this.isEditMode()
+        ? this.fixedExpensesService.activeFixedExpenses().filter(
+            (f) => f.name === currentCat || pendingFixed.some((p) => p.id === f.id),
+          )
+        : pendingFixed;
+
+      if (optionsSource.length === 0) {
+        const hasAny = this.fixedExpensesService.activeFixedExpenses().length > 0;
+        return [{
+          value: '',
+          label: hasAny ? 'Todos los gastos fijos del mes ya están pagados' : 'Sin gastos fijos registrados',
+        }];
       }
-      return activeFixed.map((f: FixedExpense) => ({
+      return optionsSource.map((f: FixedExpense) => ({
         value: f.name,
         label: `${f.name} (${f.person} - Est: ${this.formatCOP(f.expectedAmount)})`,
       }));
@@ -378,7 +389,7 @@ export class ExpenseFormModal {
       this.paymentDestination.set('deuda');
       if (firstDebt) this.selectedDebtId.set(firstDebt.id);
     } else if (selectedMain === 'Gastos Fijos') {
-      const firstFixed = this.fixedExpensesService.activeFixedExpenses()[0];
+      const firstFixed = this.fixedExpensesService.getPendingFixedExpensesForDate(this.date())[0];
       const sub = firstFixed ? firstFixed.name : '';
       this.subCategory.set(sub);
       this.category.set(sub as ExpenseCategory);
@@ -453,9 +464,9 @@ export class ExpenseFormModal {
       label: `🎯 ${p.name} (Evento)`,
     }));
 
-    // 5. Categorías dinámicas provenientes de Gastos Fijos Mensuales activos
-    const activeFixed = this.fixedExpensesService.activeFixedExpenses();
-    const fixedOptions: SelectOption<ExpenseCategory>[] = activeFixed.map((f: FixedExpense) => ({
+    // 5. Categorías dinámicas provenientes de Gastos Fijos Mensuales pendientes del mes
+    const pendingFixed = this.fixedExpensesService.getPendingFixedExpensesForDate(this.date());
+    const fixedOptions: SelectOption<ExpenseCategory>[] = pendingFixed.map((f: FixedExpense) => ({
       value: f.name as ExpenseCategory,
       label: `📌 Fijo: ${f.name}`,
     }));

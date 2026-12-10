@@ -39,7 +39,12 @@ const CONFIG = {
   CRON_SECRET: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('CRON_SECRET')) || '',
 
   // Persona a la que pertenece esta cuenta de Gmail ('Charlie' o 'Benny', en Script Properties: PERSON)
-  PERSON: (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('PERSON')) || '',
+  PERSON: (() => {
+    const raw = (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties().getProperty('PERSON')) || '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
+  })(),
 
   // Últimos 4 dígitos de la(s) Tarjeta(s) de Crédito Compartida(s) (ej: Script Property SHARED_TC_DIGITS="1234,5678")
   // Si la compra coincide con estos dígitos, se envía a 'tc_expenses'
@@ -135,6 +140,11 @@ const CATEGORY_KEYWORDS = {
  * Función principal que busca correos no procesados y los sincroniza
  */
 function syncBancolombiaEmails() {
+  if (!CONFIG.APP_BASE_URL || !CONFIG.BANCOLOMBIA_SYNC_SECRET || !CONFIG.PERSON) {
+    Logger.log('❌ Faltan propiedades obligatorias en Script Properties: APP_BASE_URL, BANCOLOMBIA_SYNC_SECRET o PERSON.');
+    return;
+  }
+
   // 1. Optimización Nocturna opcional
   if (CONFIG.NIGHT_MODE_SAVINGS) {
     const bogotaHour = parseInt(Utilities.formatDate(new Date(), 'America/Bogota', 'HH'), 10);

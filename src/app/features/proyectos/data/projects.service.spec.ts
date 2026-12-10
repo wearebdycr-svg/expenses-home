@@ -331,6 +331,42 @@ describe('ProjectsService - Módulo Proyectos & Eventos', () => {
     expect(allExpenses[0].source).toBe('tc');
   });
 
+  it('preserves the actual credit card name (e.g. TC Benny) instead of hardcoding TC Compartida', async () => {
+    const project = await service.addProject({
+      name: 'Viaje Medellin',
+      budgetAmount: 2_000_000,
+      person: 'Compartido',
+      icon: '🏔️',
+      color: '#10B981',
+      status: 'activo',
+    });
+
+    const tcService = TestBed.inject((await import('../../tc-compartida/data/tc.service')).TcService);
+    const bennyCard = tcService.addCard({
+      name: 'TC Benny',
+      bank: 'Bancolombia',
+      lastDigits: '8899',
+      person: 'Benny',
+      themeId: 'ruby-red',
+      quota: 3_000_000,
+      paymentCategory: 'Compras',
+    });
+
+    await tcService.addTcExpense({
+      date: '2026-12-08',
+      description: 'Tiquetes Medellin',
+      amount: 450_000,
+      person: 'Benny',
+      category: 'Viaje Medellin',
+      cardId: bennyCard.id,
+    });
+
+    const allExpenses = service.getAllExpensesForProject(project.id);
+    expect(allExpenses.length).toBe(1);
+    expect(allExpenses[0].source).toBe('tc');
+    expect(allExpenses[0].cardName).toBe('TC Benny');
+  });
+
   describe('Rollback optimista ante fallos de Supabase (REQ-UX-01)', () => {
     it('revierte addProject, updateProject y deleteProject cuando Supabase retorna error', async () => {
       const supabase = TestBed.inject((await import('../../../core/services/supabase.service')).SupabaseService);

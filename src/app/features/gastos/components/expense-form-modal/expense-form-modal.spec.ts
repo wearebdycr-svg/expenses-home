@@ -6,6 +6,7 @@ import { DebtsService } from '../../../deudas/data/debts.service';
 import { ProjectsService } from '../../../proyectos/data/projects.service';
 import { TcService } from '../../../tc-compartida/data/tc.service';
 import { ExpensesService } from '../../data/expenses.service';
+import { FixedExpensesService } from '../../../gastos-fijos/data/fixed-expenses.service';
 
 describe('ExpenseFormModal', () => {
   let fixture: ComponentFixture<ExpenseFormModal>;
@@ -533,6 +534,55 @@ describe('ExpenseFormModal', () => {
         description: 'Abono TC compartida',
         amount: 300000,
       });
+    });
+
+    it('removes fixed expenses already paid in the selected month from Gastos Fijos list', async () => {
+      const fixedService = TestBed.inject(FixedExpensesService);
+      const expensesService = TestBed.inject(ExpensesService);
+
+      await fixedService.addFixedExpense({
+        name: 'Internet Hogar',
+        expectedAmount: 95_000,
+        person: 'Compartido',
+        dueDay: 10,
+        status: 'activo',
+      });
+      await fixedService.addFixedExpense({
+        name: 'Administracion',
+        expectedAmount: 250_000,
+        person: 'Compartido',
+        dueDay: 15,
+        status: 'activo',
+      });
+
+      component['date'].set('2026-12-10');
+      component['onMainCategoryChange']('Gastos Fijos');
+      expect(component['subCategoryOptions']().map((o) => o.value)).toEqual([
+        'Administracion',
+        'Internet Hogar',
+      ]);
+
+      await expensesService.addExpense({
+        date: '2026-12-03',
+        person: 'Charlie',
+        category: 'Internet Hogar',
+        description: 'Pago Internet Hogar',
+        amount: 95_000,
+      });
+
+      expect(component['subCategoryOptions']().map((o) => o.value)).toEqual(['Administracion']);
+
+      await expensesService.addExpense({
+        date: '2026-12-04',
+        person: 'Benny',
+        category: 'Administracion',
+        description: 'Pago Administracion',
+        amount: 250_000,
+      });
+
+      expect(component['subCategoryOptions']()).toEqual([
+        { value: '', label: 'Todos los gastos fijos del mes ya están pagados' },
+      ]);
     });
   });
 });

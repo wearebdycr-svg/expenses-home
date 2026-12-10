@@ -115,20 +115,26 @@ export class ProjectsService {
           desc.includes(`[proyecto: ${projName}]`)
         );
       })
-      .map((tc): ProjectExpense => ({
-        id: `tc_${tc.id}`,
-        projectId: project.id,
-        date: tc.date,
-        description: tc.description,
-        amount: tc.amount,
-        person: tc.person,
-        category: tc.category || 'TC Compartida',
-        createdAt: tc.createdAt,
-        source: 'tc',
-        currency: tc.currency || 'COP',
-        amountUsd: tc.amountUsd,
-        exchangeRate: tc.exchangeRate,
-      }));
+      .map((tc): ProjectExpense => {
+        const card = tc.cardId
+          ? this.tcService.cards().find((c) => c.id === tc.cardId)
+          : undefined;
+        return {
+          id: `tc_${tc.id}`,
+          projectId: project.id,
+          date: tc.date,
+          description: tc.description,
+          amount: tc.amount,
+          person: tc.person,
+          category: tc.category || 'TC Compartida',
+          createdAt: tc.createdAt,
+          source: 'tc',
+          cardName: card?.name || 'TC Compartida',
+          currency: tc.currency || 'COP',
+          amountUsd: tc.amountUsd,
+          exchangeRate: tc.exchangeRate,
+        };
+      });
 
     // 3. Gastos Diarios
     const dailyExpenses: ProjectExpense[] = this.expensesService

@@ -60,6 +60,7 @@ export interface ProjectExpense {
   category?: string;
   createdAt?: string;
   source?: 'direct' | 'tc' | 'daily';
+  cardName?: string;
   currency?: 'COP' | 'USD';
   amountUsd?: number;
   exchangeRate?: number;

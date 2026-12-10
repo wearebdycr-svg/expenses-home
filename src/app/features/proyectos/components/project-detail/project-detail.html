@@ -204,7 +204,7 @@
                   <div class="desc-with-source">
                     <span>{{ item.description }}</span>
                     @if (item.source === 'tc') {
-                      <span class="source-badge badge-tc">💳 TC Compartida</span>
+                      <span class="source-badge badge-tc">💳 {{ item.cardName || 'TC Compartida' }}</span>
                     } @else if (item.source === 'daily') {
                       <span class="source-badge badge-daily">📅 Gasto Diario</span>
                     }
@@ -241,7 +241,7 @@
                 </td>
                 <td class="text-center actions-col">
                   @if (item.source === 'tc') {
-                    <span class="ext-source-badge" title="Gestionado desde TC Compartida">Desde TC</span>
+                    <span class="ext-source-badge" [title]="'Gestionado desde ' + (item.cardName || 'TC Compartida')">Desde TC</span>
                   } @else if (item.source === 'daily') {
                     <span class="ext-source-badge" title="Gestionado desde Gastos Diarios">Desde Diario</span>
                   } @else {

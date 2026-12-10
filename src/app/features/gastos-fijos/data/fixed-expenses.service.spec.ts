@@ -226,4 +226,35 @@ describe('FixedExpensesService - Gastos Fijos Mensuales', () => {
       }
     });
   });
+
+  it('excludes paid fixed expenses from getPendingFixedExpensesForDate in the paid month', async () => {
+    await service.addFixedExpense({
+      name: 'Arriendo',
+      expectedAmount: 1_500_000,
+      person: 'Compartido',
+      dueDay: 5,
+      status: 'activo',
+    });
+    await service.addFixedExpense({
+      name: 'Energia Enel',
+      expectedAmount: 180_000,
+      person: 'Compartido',
+      dueDay: 15,
+      status: 'activo',
+    });
+
+    await expensesService.addExpense({
+      date: '2026-12-05',
+      person: 'Compartido',
+      category: 'Arriendo',
+      description: 'Pago arriendo diciembre',
+      amount: 1_500_000,
+    });
+
+    const pendingDec = service.getPendingFixedExpensesForDate('2026-12-10');
+    expect(pendingDec.map((f) => f.name)).toEqual(['Energia Enel']);
+
+    const pendingJan = service.getPendingFixedExpensesForDate('2027-01-05');
+    expect(pendingJan.map((f) => f.name)).toEqual(['Energia Enel', 'Arriendo']);
+  });
 });

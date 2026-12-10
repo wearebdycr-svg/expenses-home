@@ -3,7 +3,7 @@ import { SupabaseService } from '../../../core/services/supabase.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { PushNotificationService } from '../../../core/services/push-notification.service';
 import { ExpensesService } from '../../gastos/data/expenses.service';
-import type { ExpensePerson } from '../../gastos/data/expense.model';
+import type { Expense, ExpensePerson } from '../../gastos/data/expense.model';
 import type {
   FixedExpense,
   FixedExpenseDraft,
@@ -94,8 +94,6 @@ export class FixedExpensesService {
       : `${year}-${String(month).padStart(2, '0')}-01`;
 
     return fixedList.map((fixed) => {
-      const fixedNameNorm = fixed.name.trim().toLowerCase();
-
       // Calcular estado de vencimiento determinista si tiene día límite asignado
       const diaLimite = fixed.dia_limite_mes ?? fixed.dueDay;
       let vencimiento: ResultadoCalculoVencimiento | undefined;
@@ -112,19 +110,7 @@ export class FixedExpensesService {
         );
       }
 
-      // Buscar si existe un gasto asociado a este gasto fijo en este mes
-      const matching = monthExpenses.find((e) => {
-        const catNorm = (e.category || '').trim().toLowerCase();
-        const descNorm = (e.description || '').trim().toLowerCase();
-
-        return (
-          catNorm === fixedNameNorm ||
-          catNorm === `fijo: ${fixedNameNorm}` ||
-          catNorm === `gasto fijo: ${fixedNameNorm}` ||
-          descNorm === fixedNameNorm ||
-          descNorm.includes(fixedNameNorm)
-        );
-      });
+      const matching = this.findMatchingExpenseForMonth(fixed, monthExpenses);
 
       if (matching) {
         return {
@@ -146,6 +132,47 @@ export class FixedExpensesService {
       };
     });
   });
+
+  /**
+   * Busca si existe un gasto en `monthExpenses` que corresponda al gasto fijo dado.
+   */
+  private findMatchingExpenseForMonth(
+    fixed: FixedExpense,
+    monthExpenses: readonly Expense[],
+  ): Expense | undefined {
+    const fixedNameNorm = fixed.name.trim().toLowerCase();
+    return monthExpenses.find((e) => {
+      const catNorm = (e.category || '').trim().toLowerCase();
+      const descNorm = (e.description || '').trim().toLowerCase();
+
+      return (
+        catNorm === fixedNameNorm ||
+        catNorm === `fijo: ${fixedNameNorm}` ||
+        catNorm === `gasto fijo: ${fixedNameNorm}` ||
+        descNorm === fixedNameNorm ||
+        descNorm.includes(fixedNameNorm)
+      );
+    });
+  }
+
+  /**
+   * Retorna los gastos fijos activos que aún NO han sido pagados en el mes/año de `dateIso`.
+   */
+  getPendingFixedExpensesForDate(dateIso: string): FixedExpense[] {
+    const [parsedYear, parsedMonth] = (dateIso || '').split('-').map(Number);
+    const year = Number.isFinite(parsedYear) && parsedYear > 0 ? parsedYear : this.selectedYear();
+    const month = Number.isFinite(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : this.selectedMonth();
+
+    const monthExpenses = this.expensesService.allExpenses().filter((e) => {
+      if (!e.date) return false;
+      const [y, m] = e.date.split('-').map(Number);
+      return y === year && m === month;
+    });
+
+    return this.activeFixedExpenses().filter(
+      (fixed) => !this.findMatchingExpenseForMonth(fixed, monthExpenses),
+    );
+  }
 
   /**
    * Resumen y KPIs del mes seleccionado
